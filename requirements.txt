@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+torch
+transformers
+accelerate
+librosa
+soundfile
+indic-transliteration
+numpy
