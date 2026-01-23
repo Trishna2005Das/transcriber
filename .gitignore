@@ -1,4 +1,23 @@
-env/
+# Python
 __pycache__/
-.env
-.venv
+*.pyc
+
+# Virtual environments
+env/
+.venv/
+
+# Whisper / ASR models
+whisper-hinglish-ct2/
+*.bin
+
+# Audio / outputs
+*.wav
+*.mp3
+*.log
+simulation_output.txt
+
+# Editor
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

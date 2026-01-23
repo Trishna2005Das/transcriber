@@ -1,20 +1,34 @@
-import torch
-from transformers import pipeline
+from faster_whisper import WhisperModel
+import os
+import librosa
+import numpy as np
 
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+DEVICE = "cuda"
+MODEL_PATH = os.path.abspath("whisper-hinglish-ct2")
 
-print(f"[ASR] Using device: {DEVICE}")
-
-asr_pipe = pipeline(
-    "automatic-speech-recognition",
-    model="Oriserve/Whisper-Hindi2Hinglish-Apex",
-    device=0 if DEVICE == "cuda" else -1,
-    torch_dtype=torch.float16 if DEVICE == "cuda" else torch.float32,
+# Initialize model
+model = WhisperModel(
+    MODEL_PATH,
+    device=DEVICE,
+    compute_type="int8"
 )
 
-def transcribe(audio_array, sample_rate=16000):
-    result = asr_pipe(
-        audio_array,
-        generate_kwargs={"task": "transcribe"}
+# HOTFIX: The converted model expects 128 mels (V3) but might default to 80 (V2).
+if hasattr(model.feature_extractor, "mel_filters") and model.feature_extractor.mel_filters.shape[0] == 80:
+    print("[ASR] ⚠️ Detected 80 mels, patching to 128 to match V3 model weights.")
+    model.feature_extractor.mel_filters = librosa.filters.mel(sr=16000, n_fft=400, n_mels=128)
+    model.feature_extractor.n_mels = 128
+
+def transcribe(audio: np.ndarray):
+    """
+    Single-pass transcription with internal VAD.
+    """
+    segments, _ = model.transcribe(
+        audio,
+        beam_size=1,
+        vad_filter=True,          # internal VAD
+        temperature=0.0,
+        condition_on_previous_text=False,
     )
-    return result["text"]
+
+    return " ".join(seg.text.strip() for seg in segments)
