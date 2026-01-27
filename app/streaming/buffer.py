@@ -15,3 +15,10 @@ class AudioBuffer:
 
     def clear(self):
         self.audio = np.array([], dtype=np.float32)
+
+    def trim(self, seconds: float):
+        samples = int(seconds * self.sr)
+        if samples < len(self.audio):
+            self.audio = self.audio[samples:]
+        else:
+            self.audio = np.array([], dtype=np.float32)
