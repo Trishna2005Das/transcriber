@@ -5,118 +5,133 @@ from .hinglish_normalizer import normalize_roman
 class StreamingEngine:
     def __init__(self, model):
         self.model = model
-
-        # Memory state
         self.committed_words = []
-        self.prompt_context = "Conversation so far (do not repeat): "
-        self.prompt_context = "Conversation so far (do not repeat): "
+        self.last_committed_end_time = 0.0
+        self.full_transcript = ""
+        self.decode_count = 0  # Track number of decodes
     
-    def _update_prompt(self, committed_words):
-        """
-        Keep last ~20 words as context memory
-        """
-        if not committed_words:
-            return
-        
-        self.committed_words.extend(committed_words)
-
-        # Keep last 20 words only
-        self.committed_words = self.committed_words[-20:]
-        
-        # 🔒 CONTEXT AS STYLE, NOT SENTENCE
-        self.prompt_context = (
-            "Conversation so far (do not repeat): "
-            + " ".join(self.committed_words)
-        )
-
+    def _build_prompt(self):
+        """Last 10 words as context"""
+        if not self.committed_words:
+            return None
+        recent = self.committed_words[-10:]
+        return " ".join(w["text"] for w in recent)
+    
     def process(self, audio: np.ndarray):
-        """
-        Phase-2 Step-8.3:
-        - Fix semantic looping
-        - Remove forced language
-        - Bias-style prompt
-        """
-
-        if len(audio) < 16000:
+        audio_duration = len(audio) / 16000
+        
+        if audio_duration < 2.5:
             return {
                 "committed": "",
                 "unstable": "",
-                "cut_time": 0.0
-            }, 0.0
+                "cut_time": self.last_committed_end_time
+            }
 
-        # 🔥 PROMPT MEMORY INJECTION
+        # Silence gate
+        energy = np.sqrt(np.mean(audio ** 2))
+        if energy < 0.005:
+            return {
+                "committed": "",
+                "unstable": "[silence]",
+                "cut_time": self.last_committed_end_time
+            }
+
+        self.decode_count += 1
+        
+        # ASR with fine-tuned model
+        prompt = self._build_prompt()
+        
         segments, _ = self.model.transcribe(
             audio,
+            beam_size=1,
             temperature=0.0,
-            # language="en",           # ❌ REMOVED to prevent semantic loops
-            task="transcribe",
             word_timestamps=True,
-            initial_prompt=self.prompt_context,  # 🧠 MEMORY
-            suppress_tokens=[-1],      # 🛑 PREVENT ECHO
-            repetition_penalty=1.02,   # 🛑 LOWER COMPARED TO 1.1
-            condition_on_previous_text=False
+            initial_prompt=prompt,
+            condition_on_previous_text=False,
+            vad_filter=True,
+            vad_parameters=dict(
+                min_silence_duration_ms=500,
+                speech_pad_ms=200
+            )
         )
 
-        words = []
+        # Collect words
+        all_words = []
         for seg in segments:
-            for w in seg.words:
-                token = w.word.strip()
-                if token:
-                    words.append({
-                        "text": token,
-                        "end": w.end
-                    })
+            if hasattr(seg, 'words') and seg.words:
+                for w in seg.words:
+                    if w.word.strip():
+                        all_words.append({
+                            "text": normalize_roman(w.word.strip()),
+                            "start": w.start,
+                            "end": w.end
+                        })
 
-        if not words:
+        if not all_words:
             return {
                 "committed": "",
                 "unstable": "",
-                "cut_time": 0.0
-            }, 0.0
+                "cut_time": self.last_committed_end_time
+            }
 
-        UNSTABLE_TAIL = 4
+        # MONOTONIC FILTER: Only new words
+        new_words = [w for w in all_words if w["start"] >= self.last_committed_end_time]
+        
+        if not new_words:
+            return {
+                "committed": "",
+                "unstable": "",
+                "cut_time": self.last_committed_end_time
+            }
 
-        if len(words) <= UNSTABLE_TAIL:
-            committed = []
-            unstable = words
+        # DEDUP consecutive
+        deduped = []
+        for w in new_words:
+            if not deduped or deduped[-1]["text"] != w["text"]:
+                deduped.append(w)
+        
+        new_words = deduped
+
+        # ✅ SIMPLIFIED COMMIT STRATEGY
+        commit_boundary = -1
+        
+        # Find last significant pause (> 0.5s)
+        for i in range(len(new_words) - 1, 0, -1):  # Search backwards
+            gap = new_words[i]["start"] - new_words[i-1]["end"]
+            if gap > 0.5:
+                commit_boundary = i - 1
+                break
+        
+        # Fallback: Always keep last 3 words unstable
+        if commit_boundary == -1 and len(new_words) > 3:
+            commit_boundary = len(new_words) - 4
+        
+        # Force progress every 5 decodes if stuck
+        if commit_boundary == -1 and self.decode_count % 5 == 0 and len(new_words) > 1:
+            commit_boundary = len(new_words) - 2
+            print(f"⚠️ Forcing commit to prevent stall")
+        
+        # Split
+        if commit_boundary >= 0:
+            to_commit = new_words[:commit_boundary + 1]
+            unstable = new_words[commit_boundary + 1:]
         else:
-            committed = words[:-UNSTABLE_TAIL]
-            unstable = words[-UNSTABLE_TAIL:]
+            to_commit = []
+            unstable = new_words
+
+        # UPDATE STATE
+        committed_text = ""
+        if to_commit:
+            self.committed_words.extend(to_commit)
+            self.last_committed_end_time = to_commit[-1]["end"]
+            committed_text = " ".join(w["text"] for w in to_commit)
+            self.full_transcript = (self.full_transcript + " " + committed_text).strip()
+            self.decode_count = 0  # Reset counter after successful commit
 
         unstable_text = " ".join(w["text"] for w in unstable)
-
-        # 🔒 SAFE CUT TIME
-        if committed:
-            cut_time = committed[-1]["end"]
-        else:
-            cut_time = 0.0
-
-        # 🧠 DEDUPLICATION: only commit NEW words & dedupe consecutive
-        # --- GLOBAL DEDUP AGAINST HISTORY ---
-        committed_plain = []
-        last_global = self.committed_words[-1] if self.committed_words else None
-
-        for w in committed:
-            token = normalize_roman(w["text"])
-
-            # 1️⃣ skip if same as last globally committed word
-            if token == last_global:
-                continue
-
-            committed_plain.append(token)
-            last_global = token
-
-        # 🔒 UPDATE MEMORY ONLY WITH NEW WORDS
-        if committed_plain:
-            self._update_prompt(committed_plain)
-
-        committed_text = " ".join(committed_plain)
-        # Unstable also needs normalization as per display requirement, though prompt update uses committed.
-        # User requested: committed_text joined from plain, unstable normalized.
-        unstable_text = normalize_roman(" ".join(w["text"] for w in unstable))
 
         return {
             "committed": committed_text,
             "unstable": unstable_text,
-            "cut_time": cut_time
-        }, 0.0
+            "cut_time": self.last_committed_end_time
+        }

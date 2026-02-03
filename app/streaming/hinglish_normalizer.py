@@ -1,5 +1,6 @@
 # app/streaming/hinglish_normalizer.py
 import re
+import string
 
 # Minimal but powerful Hinglish map
 HINGLISH_MAP = {
@@ -18,6 +19,15 @@ HINGLISH_MAP = {
     "चेक": "check",
     "फेल": "fail",
     "डिप्लॉयमेंट": "deployment",
+
+    # NEW MAPPINGS
+    "सर": "sir",
+    "फॉलो": "follow",
+    "अप": "up",
+    "कर": "kar",
+    "देना": "dena",
+    "मीटिंग": "meeting",
+    "लॉग्स": "logs",
 }
 
 def normalize_roman(text: str) -> str:
@@ -36,7 +46,10 @@ def normalize_roman(text: str) -> str:
     # 2️⃣ Remove remaining non-latin characters (fallback safety)
     text = re.sub(r"[^\x00-\x7F]+", "", text)
 
-    # 3️⃣ Cleanup spacing
+    # 3️⃣ Remove punctuation (NEW)
+    text = text.translate(str.maketrans('', '', string.punctuation))
+
+    # 4️⃣ Cleanup spacing
     text = re.sub(r"\s+", " ", text).strip()
 
     return text.lower()
