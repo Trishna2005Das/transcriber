@@ -1,4 +1,4 @@
-# app/streaming/server.py
+# app/streaming/server.py  
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from .buffer import AudioBuffer
 from .engine import StreamingEngine
@@ -47,13 +47,13 @@ async def live(ws: WebSocket):
 
             buffer_sec = len(buffer.get()) / 16000
 
-            # ✅ SAFER BUFFER CAP
-            if buffer_sec > 15.0:
-                buffer.trim(buffer_sec - 10.0)
+            # Buffer cap
+            if buffer_sec > 20.0:
+                buffer.trim(buffer_sec - 15.0)
                 buffer_sec = len(buffer.get()) / 16000
 
             # Minimum gate
-            if buffer_sec < 2.5:
+            if buffer_sec < 3.0:
                 await ws.send_json({
                     "status": "ok",
                     "buffer_seconds": round(buffer_sec, 2),
@@ -62,7 +62,6 @@ async def live(ws: WebSocket):
                 })
                 continue
 
-            # Skip if processing
             if is_processing:
                 await ws.send_json(last_result)
                 continue
@@ -70,7 +69,6 @@ async def live(ws: WebSocket):
             is_processing = True
             
             try:
-                # Run in executor
                 loop = asyncio.get_event_loop()
                 result = await loop.run_in_executor(
                     None, 
@@ -78,11 +76,11 @@ async def live(ws: WebSocket):
                     buffer.get()
                 )
                 
-                # ✅ CONSERVATIVE TRIMMING - Only trim if we got commits
+                # Only trim if we got commits
                 if result.get("committed"):
                     cut_time = result.get("cut_time", 0.0)
-                    if cut_time > 3.5:
-                        buffer.trim(cut_time - 3.5)
+                    if cut_time > 5.0:
+                        buffer.trim(cut_time - 5.0)
 
                 last_result = {
                     "status": "ok",
@@ -97,12 +95,11 @@ async def live(ws: WebSocket):
                 print(f"❌ Processing error: {e}")
                 import traceback
                 traceback.print_exc()
-                # Send error response but keep connection alive
                 await ws.send_json({
                     "status": "error",
                     "buffer_seconds": buffer_sec,
                     "committed": "",
-                    "unstable": "[processing error]"
+                    "unstable": "[error]"
                 })
             finally:
                 is_processing = False

@@ -1,3 +1,5 @@
+
+# app/asr/normalize.py
 import re
 
 PHRASE_MAP = {
@@ -13,12 +15,16 @@ PHRASE_MAP = {
 def normalize(text):
     if not text:
         return ""
-    t = text.lower()
-    for bad, good in PHRASE_MAP.items():
-        t = t.replace(bad, good)
 
-    # optional: soften punctuation
-    t = re.sub(r"\s*\.\s*", " ", t)
-    t = re.sub(r"\s*\?\s*", " ? ", t)
+    t = text.lower()
+
+    for bad, good in PHRASE_MAP.items():
+        t = re.sub(rf"\b{re.escape(bad)}\b", good, t)
+
+    # punctuation softening
+    t = re.sub(r"[.]", " ", t)
+    t = re.sub(r"[?]", " ? ", t)
+    t = re.sub(r"\s+", " ", t)
 
     return t.strip()
+

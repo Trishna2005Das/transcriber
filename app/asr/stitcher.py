@@ -1,9 +1,13 @@
+# app/asr/stitcher.py
 def stitch(prev: str, current: str) -> str:
     if not prev:
         return current
-    overlap = prev.split()[-3:]
+
+    prev_words = prev.split()
     cur_words = current.split()
 
-    if cur_words[:3] == overlap:
-        return prev + " " + " ".join(cur_words[3:])
+    for k in range(3, 0, -1):
+        if prev_words[-k:] == cur_words[:k]:
+            return prev + " " + " ".join(cur_words[k:])
+
     return prev + " " + current

@@ -1,6 +1,6 @@
 # app/streaming/engine.py
 import numpy as np
-from .hinglish_normalizer import normalize_roman
+import re
 
 class StreamingEngine:
     def __init__(self, model):
@@ -8,19 +8,26 @@ class StreamingEngine:
         self.committed_words = []
         self.last_committed_end_time = 0.0
         self.full_transcript = ""
-        self.decode_count = 0  # Track number of decodes
     
     def _build_prompt(self):
-        """Last 10 words as context"""
+        """Last 8 words as context"""
         if not self.committed_words:
             return None
-        recent = self.committed_words[-10:]
+        recent = self.committed_words[-8:]
         return " ".join(w["text"] for w in recent)
+    
+    def _clean_word(self, word: str) -> str:
+        """Remove punctuation and normalize"""
+        # Strip ALL punctuation
+        word = re.sub(r'[.,!?;:\'"(){}[\]]', '', word)
+        # Lowercase and strip whitespace
+        word = word.lower().strip()
+        return word
     
     def process(self, audio: np.ndarray):
         audio_duration = len(audio) / 16000
         
-        if audio_duration < 2.5:
+        if audio_duration < 3.0:
             return {
                 "committed": "",
                 "unstable": "",
@@ -35,34 +42,35 @@ class StreamingEngine:
                 "unstable": "[silence]",
                 "cut_time": self.last_committed_end_time
             }
-
-        self.decode_count += 1
         
-        # ASR with fine-tuned model
+        # ASR - MATCH BATCH EXACTLY
         prompt = self._build_prompt()
         
         segments, _ = self.model.transcribe(
             audio,
             beam_size=1,
+            vad_filter=True,  # ✅ ENABLE like batch
             temperature=0.0,
+            suppress_tokens=[-1],
+            condition_on_previous_text=False,
             word_timestamps=True,
             initial_prompt=prompt,
-            condition_on_previous_text=False,
-            vad_filter=True,
+            # ✅ ADD THESE FROM BATCH
             vad_parameters=dict(
-                min_silence_duration_ms=500,
-                speech_pad_ms=200
+                min_silence_duration_ms=700,  # Higher = less chopping
+                speech_pad_ms=400  # More padding = better context
             )
         )
 
-        # Collect words
+        # Collect words - CLEAN punctuation
         all_words = []
         for seg in segments:
             if hasattr(seg, 'words') and seg.words:
                 for w in seg.words:
-                    if w.word.strip():
+                    token = self._clean_word(w.word)
+                    if token:  # Only if not empty after cleaning
                         all_words.append({
-                            "text": normalize_roman(w.word.strip()),
+                            "text": token,
                             "start": w.start,
                             "end": w.end
                         })
@@ -74,7 +82,7 @@ class StreamingEngine:
                 "cut_time": self.last_committed_end_time
             }
 
-        # MONOTONIC FILTER: Only new words
+        # MONOTONIC FILTER
         new_words = [w for w in all_words if w["start"] >= self.last_committed_end_time]
         
         if not new_words:
@@ -92,29 +100,10 @@ class StreamingEngine:
         
         new_words = deduped
 
-        # ✅ SIMPLIFIED COMMIT STRATEGY
-        commit_boundary = -1
-        
-        # Find last significant pause (> 0.5s)
-        for i in range(len(new_words) - 1, 0, -1):  # Search backwards
-            gap = new_words[i]["start"] - new_words[i-1]["end"]
-            if gap > 0.5:
-                commit_boundary = i - 1
-                break
-        
-        # Fallback: Always keep last 3 words unstable
-        if commit_boundary == -1 and len(new_words) > 3:
-            commit_boundary = len(new_words) - 4
-        
-        # Force progress every 5 decodes if stuck
-        if commit_boundary == -1 and self.decode_count % 5 == 0 and len(new_words) > 1:
-            commit_boundary = len(new_words) - 2
-            print(f"⚠️ Forcing commit to prevent stall")
-        
-        # Split
-        if commit_boundary >= 0:
-            to_commit = new_words[:commit_boundary + 1]
-            unstable = new_words[commit_boundary + 1:]
+        # Keep last 2 words unstable
+        if len(new_words) > 2:
+            to_commit = new_words[:-2]
+            unstable = new_words[-2:]
         else:
             to_commit = []
             unstable = new_words
@@ -126,7 +115,6 @@ class StreamingEngine:
             self.last_committed_end_time = to_commit[-1]["end"]
             committed_text = " ".join(w["text"] for w in to_commit)
             self.full_transcript = (self.full_transcript + " " + committed_text).strip()
-            self.decode_count = 0  # Reset counter after successful commit
 
         unstable_text = " ".join(w["text"] for w in unstable)
 

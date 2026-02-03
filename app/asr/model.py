@@ -1,3 +1,4 @@
+# app/asr/model.py
 from faster_whisper import WhisperModel
 import os
 import librosa
@@ -26,8 +27,9 @@ def transcribe(audio: np.ndarray):
     segments, _ = model.transcribe(
         audio,
         beam_size=1,
-        vad_filter=True,          # internal VAD
+        vad_filter=True,
         temperature=0.0,
+        suppress_tokens=[-1],
         condition_on_previous_text=False,
     )
 
