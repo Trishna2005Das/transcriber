@@ -1,22 +1,20 @@
-# app/streaming/server.py  
+# app/streaming/server.py
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from .buffer import AudioBuffer
-from .engine import StreamingEngine
-from faster_whisper import WhisperModel
+import sys
 import os
+sys.path.append(os.path.dirname(os.path.dirname(__file__)))
+from app.asr.model import transcribe as batch_transcribe
+from faster_whisper import WhisperModel
 import librosa
 import asyncio
+import re
 
 app = FastAPI()
 
 print("🔄 Loading fine-tuned Hinglish model...")
-
 MODEL_PATH = os.path.abspath("whisper-hinglish-ct2")
-GLOBAL_MODEL = WhisperModel(
-    MODEL_PATH,
-    device="cuda",
-    compute_type="int8"
-)
+GLOBAL_MODEL = WhisperModel(MODEL_PATH, device="cuda", compute_type="int8")
 
 if hasattr(GLOBAL_MODEL.feature_extractor, "mel_filters") and GLOBAL_MODEL.feature_extractor.mel_filters.shape[0] == 80:
     print("[Streaming] ⚠️ Patching to 128 mels for V3 model")
@@ -28,31 +26,21 @@ print("✅ Model loaded")
 @app.websocket("/ws/live")
 async def live(ws: WebSocket):
     await ws.accept()
-
     buffer = AudioBuffer()
-    engine = StreamingEngine(model=GLOBAL_MODEL)
     
-    is_processing = False
-    last_result = {
-        "status": "ok",
-        "buffer_seconds": 0.0,
-        "committed": "",
-        "unstable": ""
-    }
-
+    # Track what we've already sent as a finalized string
+    committed_transcript = ""
+    # Keep track of how many words in the current best transcription have been committed
+    committed_word_count = 0
+    # Delay: only commit words that are this many positions behind the end
+    STABILITY_MARGIN = 3
+    
     try:
         while True:
             audio = await ws.receive_bytes()
             buffer.add(audio)
-
             buffer_sec = len(buffer.get()) / 16000
 
-            # Buffer cap
-            if buffer_sec > 20.0:
-                buffer.trim(buffer_sec - 15.0)
-                buffer_sec = len(buffer.get()) / 16000
-
-            # Minimum gate
             if buffer_sec < 3.0:
                 await ws.send_json({
                     "status": "ok",
@@ -62,51 +50,50 @@ async def live(ws: WebSocket):
                 })
                 continue
 
-            if is_processing:
-                await ws.send_json(last_result)
-                continue
-
-            is_processing = True
-            
             try:
+                # Batch decode the entire buffer
                 loop = asyncio.get_event_loop()
-                result = await loop.run_in_executor(
-                    None, 
-                    engine.process, 
+                full_text = await loop.run_in_executor(
+                    None,
+                    batch_transcribe,
                     buffer.get()
                 )
                 
-                # Only trim if we got commits
-                if result.get("committed"):
-                    cut_time = result.get("cut_time", 0.0)
-                    if cut_time > 5.0:
-                        buffer.trim(cut_time - 5.0)
-
-                last_result = {
-                    "status": "ok",
-                    "buffer_seconds": round(len(buffer.get()) / 16000, 2),
-                    "committed": result["committed"],
-                    "unstable": result["unstable"]
-                }
+                # Clean and normalize
+                full_clean = re.sub(r'[.,!?;:\'\"(){}\[\]]', '', full_text)
+                full_clean = re.sub(r'\s+', ' ', full_clean.lower()).strip()
+                cur_words = full_clean.split() if full_clean else []
                 
-                await ws.send_json(last_result)
+                # Only commit words that are "stable" (STABILITY_MARGIN words behind the end)
+                stable_count = max(0, len(cur_words) - STABILITY_MARGIN)
+                
+                new_words = []
+                if stable_count > committed_word_count:
+                    # Get the new stable words to commit
+                    new_words = cur_words[committed_word_count:stable_count]
+                    committed_word_count = stable_count
+                
+                # The unstable part (last STABILITY_MARGIN words)
+                unstable_words = cur_words[stable_count:] if cur_words else []
+                
+                # Trim buffer if > 30s
+                if buffer_sec > 30.0:
+                    buffer.trim(buffer_sec - 20.0)
+                    # After trim, reset tracking but keep what we've committed
+                    # The new audio context may produce different words
+                    committed_word_count = 0
+
+                await ws.send_json({
+                    "status": "ok",
+                    "buffer_seconds": round(buffer_sec, 2),
+                    "committed": " ".join(new_words) if new_words else "",
+                    "unstable": " ".join(unstable_words) if unstable_words else ""
+                })
                 
             except Exception as e:
-                print(f"❌ Processing error: {e}")
+                print(f"❌ Error: {e}")
                 import traceback
                 traceback.print_exc()
-                await ws.send_json({
-                    "status": "error",
-                    "buffer_seconds": buffer_sec,
-                    "committed": "",
-                    "unstable": "[error]"
-                })
-            finally:
-                is_processing = False
 
     except WebSocketDisconnect:
         print("Client disconnected")
-    except Exception as e:
-        print(f"❌ WebSocket error: {e}")
-        import traceback
-        traceback.print_exc()

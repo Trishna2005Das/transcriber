@@ -18,13 +18,11 @@ class StreamingEngine:
     
     def _clean_word(self, word: str) -> str:
         """Remove punctuation and normalize"""
-        # Strip ALL punctuation
         word = re.sub(r'[.,!?;:\'"(){}[\]]', '', word)
-        # Lowercase and strip whitespace
         word = word.lower().strip()
         return word
     
-    def process(self, audio: np.ndarray):
+    def process(self, audio: np.ndarray, is_final=False):
         audio_duration = len(audio) / 16000
         
         if audio_duration < 3.0:
@@ -34,7 +32,6 @@ class StreamingEngine:
                 "cut_time": self.last_committed_end_time
             }
 
-        # Silence gate
         energy = np.sqrt(np.mean(audio ** 2))
         if energy < 0.005:
             return {
@@ -43,32 +40,29 @@ class StreamingEngine:
                 "cut_time": self.last_committed_end_time
             }
         
-        # ASR - MATCH BATCH EXACTLY
         prompt = self._build_prompt()
         
         segments, _ = self.model.transcribe(
             audio,
             beam_size=1,
-            vad_filter=True,  # ✅ ENABLE like batch
+            vad_filter=True,
             temperature=0.0,
             suppress_tokens=[-1],
             condition_on_previous_text=False,
             word_timestamps=True,
             initial_prompt=prompt,
-            # ✅ ADD THESE FROM BATCH
             vad_parameters=dict(
-                min_silence_duration_ms=700,  # Higher = less chopping
-                speech_pad_ms=400  # More padding = better context
+                min_silence_duration_ms=700,
+                speech_pad_ms=400
             )
         )
 
-        # Collect words - CLEAN punctuation
         all_words = []
         for seg in segments:
             if hasattr(seg, 'words') and seg.words:
                 for w in seg.words:
                     token = self._clean_word(w.word)
-                    if token:  # Only if not empty after cleaning
+                    if token:
                         all_words.append({
                             "text": token,
                             "start": w.start,
@@ -82,7 +76,7 @@ class StreamingEngine:
                 "cut_time": self.last_committed_end_time
             }
 
-        # MONOTONIC FILTER
+        # ✅ ONLY MONOTONIC FILTER - No history dedup
         new_words = [w for w in all_words if w["start"] >= self.last_committed_end_time]
         
         if not new_words:
@@ -92,23 +86,20 @@ class StreamingEngine:
                 "cut_time": self.last_committed_end_time
             }
 
-        # DEDUP consecutive
+        # ✅ ONLY CONSECUTIVE DEDUP - No history-based blocking
         deduped = []
         for w in new_words:
             if not deduped or deduped[-1]["text"] != w["text"]:
                 deduped.append(w)
         
-        new_words = deduped
-
-        # Keep last 2 words unstable
-        if len(new_words) > 2:
-            to_commit = new_words[:-2]
-            unstable = new_words[-2:]
+        # ✅ Simple commit: keep last 2 words unstable
+        if len(deduped) > 2:
+            to_commit = deduped[:-2]
+            unstable = deduped[-2:]
         else:
             to_commit = []
-            unstable = new_words
+            unstable = deduped
 
-        # UPDATE STATE
         committed_text = ""
         if to_commit:
             self.committed_words.extend(to_commit)
@@ -123,3 +114,6 @@ class StreamingEngine:
             "unstable": unstable_text,
             "cut_time": self.last_committed_end_time
         }
+    
+    def finalize(self):
+        return self.full_transcript
