@@ -5,6 +5,7 @@ import sys
 import os
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 from app.asr.model import transcribe as batch_transcribe
+from app.asr.fuzzy_normalizer import normalize_text
 from faster_whisper import WhisperModel
 import librosa
 import asyncio
@@ -59,9 +60,8 @@ async def live(ws: WebSocket):
                     buffer.get()
                 )
                 
-                # Clean and normalize
-                full_clean = re.sub(r'[.,!?;:\'\"(){}\[\]]', '', full_text)
-                full_clean = re.sub(r'\s+', ' ', full_clean.lower()).strip()
+                # Clean and normalize using fuzzy normalizer
+                full_clean = normalize_text(full_text)
                 cur_words = full_clean.split() if full_clean else []
                 
                 # Only commit words that are "stable" (STABILITY_MARGIN words behind the end)

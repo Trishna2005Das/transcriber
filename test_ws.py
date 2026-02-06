@@ -52,34 +52,9 @@ async def test():
         if last_unstable:
             full_transcript = (full_transcript + " " + last_unstable).strip()
 
-        # ✅ POST-PROCESSING - Fix word splits and common errors
-        final_clean = full_transcript
-        
-        # Fix word splits (spaces in middle of words)
-        word_fixes = {
-            "sak te": "sakte",
-            "ho te": "hote",
-            "kar te": "karte",
-            "chhod ": "chhota ",
-            "haan ": "hoon ",
-            "chaar ": "chocolate ",
-            "chauk ": "chocolate ",
-            "lag e": "lage",
-        }
-        for bad, good in word_fixes.items():
-            final_clean = final_clean.replace(bad, good)
-        
-        # Fix common transcription errors
-        phrase_fixes = {
-            "are sir": "arre sir",
-            "sammel": "samuel",
-            "lie": "liye",
-        }
-        for bad, good in phrase_fixes.items():
-            final_clean = final_clean.replace(bad, good)
-        
-        # Clean up extra spaces
-        final_clean = re.sub(r'\s+', ' ', final_clean).strip()
+        # ✅ POST-PROCESSING - Now handled automatically by server-side fuzzy normalizer
+        # No more manual word_fixes and phrase_fixes dictionaries needed!
+        final_clean = re.sub(r'\s+', ' ', full_transcript).strip()
 
         print("\n" + "="*50)
         print("FINAL TRANSCRIPT:")
