@@ -54,6 +54,7 @@ HINGLISH_VOCAB = {
     
     # Names (common Indian names)
     "samuel", "rahul", "amit", "priya", "neha", "vikram", "arun", "sanjay",
+    "chota", "chhota", "doremon",
 }
 
 # Words that commonly get split by ASR
@@ -108,6 +109,8 @@ PHRASE_CORRECTIONS = {
     "for fail ho": "fail ho",
     "follow up": "follow-up",
     "are sir": "arre sir",
+    "chahta bhai": "chota bhai",
+    "chata bhai": "chota bhai",
 }
 
 
