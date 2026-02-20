@@ -31,6 +31,7 @@ def transcribe(audio: np.ndarray):
         temperature=0.0,
         suppress_tokens=[-1],
         condition_on_previous_text=False,
+        no_repeat_ngram_size=5,
     )
 
     return " ".join(seg.text.strip() for seg in segments)

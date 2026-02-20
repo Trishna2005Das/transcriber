@@ -29,12 +29,57 @@ async def live(ws: WebSocket):
     await ws.accept()
     buffer = AudioBuffer()
     
-    # Track what we've already sent as a finalized string
-    committed_transcript = ""
     # Keep track of how many words in the current best transcription have been committed
     committed_word_count = 0
     # Delay: only commit words that are this many positions behind the end
     STABILITY_MARGIN = 3
+    # Max consecutive identical words allowed (caps Whisper hallucination loops)
+    MAX_REPEAT = 2
+    # Max buffer length before trim (shorter = fewer hallucinations)
+    MAX_BUFFER_SEC = 15.0
+    TRIM_TO_SEC = 10.0
+    
+    def _dedup_words(words):
+        """Cap consecutive identical words to MAX_REPEAT."""
+        out = []
+        consec = 0
+        prev = None
+        for w in words:
+            if w == prev:
+                consec += 1
+            else:
+                consec = 1
+                prev = w
+            if consec <= MAX_REPEAT:
+                out.append(w)
+        return out
+    
+    def _dedup_phrases(words):
+        """Collapse consecutively repeating multi-word phrases (3-8 word ngrams)."""
+        for phrase_len in range(8, 2, -1):  # try longest phrases first
+            i = 0
+            out = []
+            while i < len(words):
+                phrase = words[i:i + phrase_len]
+                # Check if this phrase repeats immediately after
+                if (len(phrase) == phrase_len
+                        and i + phrase_len * 2 <= len(words)
+                        and words[i + phrase_len:i + phrase_len * 2] == phrase):
+                    # Skip all consecutive repeats, keep only 1
+                    j = i + phrase_len
+                    while j + phrase_len <= len(words) and words[j:j + phrase_len] == phrase:
+                        j += phrase_len
+                    out.extend(phrase)  # keep one occurrence
+                    i = j
+                else:
+                    out.append(words[i])
+                    i += 1
+            words = out
+        return words
+    
+    def _clean(words):
+        """Apply all dedup stages."""
+        return _dedup_phrases(_dedup_words(words))
     
     try:
         while True:
@@ -62,7 +107,10 @@ async def live(ws: WebSocket):
                 
                 # Clean and normalize using fuzzy normalizer
                 full_clean = normalize_text(full_text)
-                cur_words = full_clean.split() if full_clean else []
+                raw_words = full_clean.split() if full_clean else []
+                
+                # ── Dedup: single-word repeats + phrase repeats ──────────
+                cur_words = _clean(raw_words)
                 
                 # Only commit words that are "stable" (STABILITY_MARGIN words behind the end)
                 stable_count = max(0, len(cur_words) - STABILITY_MARGIN)
@@ -76,12 +124,17 @@ async def live(ws: WebSocket):
                 # The unstable part (last STABILITY_MARGIN words)
                 unstable_words = cur_words[stable_count:] if cur_words else []
                 
-                # Trim buffer if > 30s
-                if buffer_sec > 30.0:
-                    buffer.trim(buffer_sec - 20.0)
-                    # After trim, reset tracking but keep what we've committed
-                    # The new audio context may produce different words
-                    committed_word_count = 0
+                # ── Trim buffer if too long ──────────────────────────────
+                if buffer_sec > MAX_BUFFER_SEC:
+                    buffer.trim(buffer_sec - TRIM_TO_SEC)
+                    # Re-transcribe trimmed buffer and recalibrate word count
+                    # so already-spoken words aren't re-committed
+                    recal_text = await loop.run_in_executor(
+                        None, batch_transcribe, buffer.get()
+                    )
+                    recal_clean = normalize_text(recal_text)
+                    recal_words = _clean(recal_clean.split() if recal_clean else [])
+                    committed_word_count = len(recal_words)
 
                 await ws.send_json({
                     "status": "ok",
