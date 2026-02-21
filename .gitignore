@@ -5,6 +5,7 @@ __pycache__/
 # Virtual environments
 env/
 .venv/
+venv/
 
 # Whisper / ASR models
 whisper-hinglish-ct2/
