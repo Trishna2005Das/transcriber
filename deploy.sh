@@ -29,6 +29,7 @@ echo "⬆️  Upgrading pip..."
 pip install --upgrade pip
 
 # 5. Install dependencies
+pip install torch==2.5.1+cu121 torchaudio==2.5.1+cu121 torchvision==0.20.1+cu121 --index-url https://download.pytorch.org/whl/cu121
 if [ -f "requirements.txt" ]; then
     echo "📥 Installing dependencies from requirements.txt..."
     pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu121
