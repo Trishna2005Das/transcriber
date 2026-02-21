@@ -7,6 +7,35 @@ Uses rapidfuzz for fuzzy matching and statistical word-split detection.
 from rapidfuzz import fuzz, process
 import re
 
+# ============== ENGLISH SAFE LIST ==============
+# Common English words that must NEVER be fuzzy-corrected
+# to Hinglish. Prevents "how"→"ho", "are"→"arre", etc.
+ENGLISH_SAFE = {
+    # Greetings / basics
+    "hello", "hi", "hey", "bye", "yes", "no", "ok", "okay",
+    "please", "thanks", "thank", "sorry", "sure", "right",
+    # Pronouns / articles / prepositions
+    "i", "you", "he", "she", "it", "we", "they", "me", "my",
+    "your", "his", "her", "our", "their", "its", "us", "them",
+    "a", "an", "the", "is", "am", "are", "was", "were", "be",
+    "in", "on", "at", "to", "for", "of", "with", "by", "from",
+    "up", "out", "if", "or", "and", "but", "not", "so", "as",
+    # Question words
+    "how", "what", "when", "where", "who", "why", "which",
+    # Common verbs
+    "do", "did", "does", "have", "has", "had", "will", "would",
+    "can", "could", "shall", "should", "may", "might", "must",
+    "go", "get", "got", "make", "take", "come", "see", "know",
+    "say", "said", "tell", "told", "give", "want", "need",
+    "think", "like", "just", "also", "very", "much", "here",
+    "there", "now", "then", "about", "after", "before",
+    # Common nouns / adjectives
+    "name", "good", "bad", "new", "old", "big", "small",
+    "first", "last", "next", "day", "time", "work", "home",
+    "all", "some", "any", "many", "more", "most", "other",
+    "same", "different", "only", "even", "still", "already",
+}
+
 # ============== HINGLISH VOCABULARY ==============
 # Common Hinglish words (romanized Hindi + English)
 # This vocabulary is used for fuzzy matching
@@ -155,6 +184,11 @@ def fuzzy_correct(text: str, threshold: int = FUZZY_THRESHOLD) -> str:
         
         # Skip if already in vocabulary or is a number
         if word_lower in HINGLISH_VOCAB or word_lower.isdigit():
+            corrected.append(word)
+            continue
+        
+        # Skip common English words — never fuzzy-correct these
+        if word_lower in ENGLISH_SAFE:
             corrected.append(word)
             continue
         

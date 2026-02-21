@@ -8,6 +8,7 @@ import queue
 import json
 import re
 import sys
+import os
 
 import sounddevice as sd
 import websockets
@@ -36,6 +37,7 @@ async def stream_mic():
     """Capture mic audio and stream to the ASR WebSocket server."""
     full_transcript = ""
     last_unstable = ""
+    prev_display_lines = 0   # track how many terminal lines last print used
 
     print("=" * 55)
     print("🎙️  Real-Time Hinglish Transcriber")
@@ -86,8 +88,23 @@ async def stream_mic():
                     if last_unstable:
                         display += f"  \033[90m[{last_unstable}]\033[0m"
 
-                    # Overwrite the current line for a live feel
-                    print(f"\r\033[K{display}", end="", flush=True)
+                    # Clear previous multi-line display before reprinting
+                    if prev_display_lines > 0:
+                        # Move cursor up N lines and clear each one
+                        sys.stdout.write(f"\033[{prev_display_lines}A")
+                        for _ in range(prev_display_lines):
+                            sys.stdout.write("\033[2K\n")
+                        sys.stdout.write(f"\033[{prev_display_lines}A")
+
+                    # Print and track how many terminal lines it occupies
+                    try:
+                        term_width = os.get_terminal_size().columns
+                    except OSError:
+                        term_width = 80
+                    # +1 because even a partial line occupies one row
+                    visible_len = len(display.replace("\033[90m", "").replace("\033[0m", ""))
+                    prev_display_lines = max(1, (visible_len + term_width - 1) // term_width)
+                    print(display, flush=True)
 
             except KeyboardInterrupt:
                 pass

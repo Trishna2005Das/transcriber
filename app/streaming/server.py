@@ -9,6 +9,7 @@ from app.asr.fuzzy_normalizer import normalize_text
 from faster_whisper import WhisperModel
 import librosa
 import asyncio
+import numpy as np
 import re
 
 app = FastAPI()
@@ -29,15 +30,29 @@ async def live(ws: WebSocket):
     await ws.accept()
     buffer = AudioBuffer()
     
-    # Keep track of how many words in the current best transcription have been committed
-    committed_word_count = 0
-    # Delay: only commit words that are this many positions behind the end
-    STABILITY_MARGIN = 3
-    # Max consecutive identical words allowed (caps Whisper hallucination loops)
-    MAX_REPEAT = 2
-    # Max buffer length before trim (shorter = fewer hallucinations)
-    MAX_BUFFER_SEC = 15.0
-    TRIM_TO_SEC = 10.0
+    # ── Prefix Consistency Decoding state ────────────────────────
+    committed_word_count = 0          # how many words already sent to client
+    prev_hypothesis: list[str] = []   # full word list from the PREVIOUS decode
+    silence_frames = 0                # consecutive silent audio frames
+    stale_decodes = 0                 # decodes since last commit (for forced update)
+    
+    # ── Tuning constants ─────────────────────────────────────────
+    MAX_REPEAT = 2                    # max consecutive identical words
+    MAX_BUFFER_SEC = 15.0             # trim buffer beyond this
+    TRIM_TO_SEC = 10.0                # trim target
+    MIN_BUFFER_SEC = 4.0              # minimum audio before first decode
+    SILENCE_ENERGY = 0.005            # RMS below this = silence
+    SAFETY_MARGIN = 1                 # keep N agreed words uncommitted as extra safety
+    SILENCE_FRAMES_REQUIRED = 15      # ~1.5s of sustained silence before utterance reset
+                                      # (at 100ms chunks = 15 frames)
+    STALE_LIMIT = 10                  # force prev_hypothesis update after this many
+                                      # stale (no-commit) decodes
+    
+    _PUNCT = str.maketrans('', '', '.,!?;:\'"()-')
+    
+    def _strip_punct(word: str) -> str:
+        """Remove punctuation from a word for stable comparison."""
+        return word.translate(_PUNCT)
     
     def _dedup_words(words):
         """Cap consecutive identical words to MAX_REPEAT."""
@@ -56,20 +71,18 @@ async def live(ws: WebSocket):
     
     def _dedup_phrases(words):
         """Collapse consecutively repeating multi-word phrases (3-8 word ngrams)."""
-        for phrase_len in range(8, 2, -1):  # try longest phrases first
+        for phrase_len in range(8, 2, -1):
             i = 0
             out = []
             while i < len(words):
                 phrase = words[i:i + phrase_len]
-                # Check if this phrase repeats immediately after
                 if (len(phrase) == phrase_len
                         and i + phrase_len * 2 <= len(words)
                         and words[i + phrase_len:i + phrase_len * 2] == phrase):
-                    # Skip all consecutive repeats, keep only 1
                     j = i + phrase_len
                     while j + phrase_len <= len(words) and words[j:j + phrase_len] == phrase:
                         j += phrase_len
-                    out.extend(phrase)  # keep one occurrence
+                    out.extend(phrase)
                     i = j
                 else:
                     out.append(words[i])
@@ -80,14 +93,24 @@ async def live(ws: WebSocket):
     def _clean(words):
         """Apply all dedup stages."""
         return _dedup_phrases(_dedup_words(words))
+
+    def _common_prefix_len(a: list[str], b: list[str], start: int) -> int:
+        """Return the index up to which lists a and b agree, starting from `start`.
+        Comparison ignores punctuation so 'hai.' matches 'hai'."""
+        i = start
+        while i < len(a) and i < len(b) and _strip_punct(a[i]) == _strip_punct(b[i]):
+            i += 1
+        return i
     
     try:
         while True:
             audio = await ws.receive_bytes()
             buffer.add(audio)
-            buffer_sec = len(buffer.get()) / 16000
+            raw_audio = buffer.get()
+            buffer_sec = len(raw_audio) / 16000
 
-            if buffer_sec < 3.0:
+            # ── Wait for minimum audio ───────────────────────────
+            if buffer_sec < MIN_BUFFER_SEC:
                 await ws.send_json({
                     "status": "ok",
                     "buffer_seconds": round(buffer_sec, 2),
@@ -96,50 +119,161 @@ async def live(ws: WebSocket):
                 })
                 continue
 
+            # ── Silence gate: check last 0.5s of audio ───────────
+            tail_samples = int(0.5 * 16000)
+            tail = raw_audio[-tail_samples:] if len(raw_audio) >= tail_samples else raw_audio
+            energy = float(np.sqrt(np.mean(tail.astype(np.float64) ** 2)))
+
+            if energy < SILENCE_ENERGY:
+                silence_frames += 1
+                
+                # Only reset after SUSTAINED silence (not brief pauses)
+                if silence_frames >= SILENCE_FRAMES_REQUIRED:
+                    # Finalize any remaining unstable words
+                    if prev_hypothesis and len(prev_hypothesis) > committed_word_count:
+                        final_words = prev_hypothesis[committed_word_count:]
+                        normalized_final = normalize_text(" ".join(final_words))
+                        await ws.send_json({
+                            "status": "ok",
+                            "buffer_seconds": round(buffer_sec, 2),
+                            "committed": normalized_final,
+                            "unstable": ""
+                        })
+
+                    # 🔥 Reset everything for new utterance
+                    buffer.clear()
+                    prev_hypothesis = []
+                    committed_word_count = 0
+                    silence_frames = 0
+                    stale_decodes = 0
+                
+                # During silence buildup, just send status (no decode)
+                await ws.send_json({
+                    "status": "ok",
+                    "buffer_seconds": round(buffer_sec, 2),
+                    "committed": "",
+                    "unstable": ""
+                })
+                continue
+            else:
+                # Speech detected — reset silence counter
+                silence_frames = 0
+
             try:
-                # Batch decode the entire buffer
+                # ── Batch decode the entire buffer ───────────────
                 loop = asyncio.get_event_loop()
                 full_text = await loop.run_in_executor(
                     None,
                     batch_transcribe,
-                    buffer.get()
+                    raw_audio
                 )
                 
-                # Clean and normalize using fuzzy normalizer
-                full_clean = normalize_text(full_text)
-                raw_words = full_clean.split() if full_clean else []
+                print(f"RAW: {full_text}")  # diagnostic
                 
-                # ── Dedup: single-word repeats + phrase repeats ──────────
+                # ⚠️ Use RAW words for stability comparison
+                # Normalization happens AFTER commit to avoid
+                # corrupting prefix consistency (e.g. "how"→"ho")
+                # Strip punctuation so 'hai.' and 'hai' are the same token
+                raw_words = [_strip_punct(w) for w in full_text.lower().split()] if full_text else []
+                raw_words = [w for w in raw_words if w]  # drop empty strings
+                
+                # Safety-net dedup (word + phrase level)
                 cur_words = _clean(raw_words)
                 
-                # Only commit words that are "stable" (STABILITY_MARGIN words behind the end)
-                stable_count = max(0, len(cur_words) - STABILITY_MARGIN)
+                # ── Hallucination filter ─────────────────────────
+                # If the buffer has substantial audio but decode
+                # produced very few words, it's a hallucination
+                # (e.g. "Haan." on 8s of speech). Skip it entirely
+                # without updating prev_hypothesis, so the next
+                # real decode can still compare against the last
+                # real one.
+                min_expected = max(2, len(prev_hypothesis) // 3) if prev_hypothesis else 2
+                if buffer_sec > 5.0 and len(cur_words) <= min_expected:
+                    print(f"  ⚠ SKIP hallucination ({len(cur_words)} words on {buffer_sec:.1f}s)")
+                    
+                    # ── Trim buffer even during hallucination skips ──
+                    # Otherwise buffer grows unbounded during long
+                    # hallucination stretches (e.g. Busyakshakshakshan)
+                    if buffer_sec > MAX_BUFFER_SEC:
+                        buffer.trim(buffer_sec - TRIM_TO_SEC)
+                        print(f"  🔪 Trimmed buffer during hallucination ({buffer_sec:.1f}s → {TRIM_TO_SEC}s)")
+                    
+                    await ws.send_json({
+                        "status": "ok",
+                        "buffer_seconds": round(buffer_sec, 2),
+                        "committed": "",
+                        "unstable": " ".join(cur_words) if cur_words else ""
+                    })
+                    continue
+                
+                # ── Prefix Consistency Decoding ──────────────────
+                # Compare from committed_word_count onward — we only
+                # validate NEW words for stability. Already-committed
+                # words stay committed (can't un-send them). This avoids
+                # the first-word oscillation problem where the model
+                # flips between 'Hon'/'Haan'/'Haanashy' at position 0
+                # and breaks all prefix agreement.
+                
+                if not prev_hypothesis:
+                    # First decode — nothing to compare, everything is unstable
+                    stable_count = committed_word_count
+                else:
+                    agreed_up_to = _common_prefix_len(
+                        prev_hypothesis, cur_words, committed_word_count
+                    )
+                    # Keep SAFETY_MARGIN agreed words uncommitted for stability
+                    stable_count = max(committed_word_count, agreed_up_to - SAFETY_MARGIN)
                 
                 new_words = []
                 if stable_count > committed_word_count:
-                    # Get the new stable words to commit
                     new_words = cur_words[committed_word_count:stable_count]
                     committed_word_count = stable_count
                 
-                # The unstable part (last STABILITY_MARGIN words)
-                unstable_words = cur_words[stable_count:] if cur_words else []
+                # Unstable = everything from committed_word_count to end of cur_words
+                unstable_words = cur_words[committed_word_count:] if cur_words else []
                 
-                # ── Trim buffer if too long ──────────────────────────────
+                # ── Update hypothesis for next comparison ────────
+                # Only update prev_hypothesis when we made progress
+                # (committed new words). This prevents shifted hypotheses
+                # (e.g. 'honestly' insertion at position 1) from poisoning
+                # the comparison. The next clean decode compares against
+                # the last successful decode and can commit.
+                if new_words:
+                    prev_hypothesis = cur_words
+                    stale_decodes = 0
+                elif not prev_hypothesis:
+                    prev_hypothesis = cur_words
+                    stale_decodes = 0
+                else:
+                    stale_decodes += 1
+                    if stale_decodes >= STALE_LIMIT:
+                        # Force update to prevent permanent stall
+                        prev_hypothesis = cur_words
+                        stale_decodes = 0
+                
+                # ── Normalize ONLY committed words ───────────────
+                # Apply fuzzy normalization after stability agreement,
+                # so it never corrupts the prefix comparison.
+                normalized_commit = normalize_text(" ".join(new_words)) if new_words else ""
+                
+                # ── Trim buffer if too long ──────────────────────
                 if buffer_sec > MAX_BUFFER_SEC:
                     buffer.trim(buffer_sec - TRIM_TO_SEC)
-                    # Re-transcribe trimmed buffer and recalibrate word count
-                    # so already-spoken words aren't re-committed
                     recal_text = await loop.run_in_executor(
                         None, batch_transcribe, buffer.get()
                     )
-                    recal_clean = normalize_text(recal_text)
-                    recal_words = _clean(recal_clean.split() if recal_clean else [])
+                    recal_words = _clean(
+                        [_strip_punct(w) for w in recal_text.lower().split()]
+                        if recal_text else []
+                    )
+                    recal_words = [w for w in recal_words if w]
                     committed_word_count = len(recal_words)
+                    prev_hypothesis = recal_words
 
                 await ws.send_json({
                     "status": "ok",
                     "buffer_seconds": round(buffer_sec, 2),
-                    "committed": " ".join(new_words) if new_words else "",
+                    "committed": normalized_commit,
                     "unstable": " ".join(unstable_words) if unstable_words else ""
                 })
                 
