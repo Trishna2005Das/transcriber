@@ -36,6 +36,27 @@ else
     echo "⚠️  Warning: requirements.txt not found!"
 fi
 
-# 6. Start the whole AI system using run.sh
+# 6. Create TTS Environment (env_tts)
+if [ ! -d "env_tts" ]; then
+    echo "📦 Creating a new Python virtual environment in 'env_tts'..."
+    python3 -m venv env_tts || python -m venv env_tts
+else
+    echo "✅ Virtual environment 'env_tts' already exists."
+fi
+
+echo "🔄 Activating TTS virtual environment..."
+source ./env_tts/bin/activate || source ./env_tts/Scripts/activate
+
+echo "⬆️  Upgrading pip in env_tts..."
+python3 -m pip install --upgrade pip || python -m pip install --upgrade pip || pip install --upgrade pip
+
+if [ -f "requirements_tts.txt" ]; then
+    echo "📥 Installing dependencies from requirements_tts.txt..."
+    pip install -r requirements_tts.txt
+else
+    echo "⚠️  Warning: requirements_tts.txt not found!"
+fi
+
+# 7. Start the whole AI system using run.sh
 echo "🌟 Setup complete! Starting the entire Voice AI Sales Agent..."
 bash ./run.sh
