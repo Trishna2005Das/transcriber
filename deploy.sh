@@ -37,7 +37,6 @@ else
     echo "⚠️  Warning: requirements.txt not found!"
 fi
 
-# 6. Start the FastAPI server
-echo "🌟 Starting the FastAPI server..."
-# Using the standard command from run.sh
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+# 6. Start the whole AI system using run.sh
+echo "🌟 Setup complete! Starting the entire Voice AI Sales Agent..."
+./run.sh
