@@ -1,18 +1,14 @@
-chmod +x run.sh#!/bin/bash
+#!/bin/bash
 
 # Activate the virtual environment
-if [ -d "venv" ]; then
-    source venv/bin/activate
-elif [ -d "env" ]; then
-    source env/bin/activate
-else
-    echo "❌ Error: Virtual environment (venv or env) not found."
+source ./venv/bin/activate || source ./venv/Scripts/activate || source ./env/bin/activate || source ./env/Scripts/activate || {
+    echo "❌ Error: Virtual environment not found or could not be activated."
     echo "💡 Please run './deploy.sh' first to set up the project."
     exit 1
-fi
+}
 
 echo "🚀 Starting Transcriber ASR Server in background..."
-uvicorn app.streaming.server:app --host 0.0.0.0 --port 8000 &
+python -m uvicorn app.streaming.server:app --host 0.0.0.0 --port 8000 &
 SERVER_PID=$!
 
 echo "⏳ Waiting for server to initialize..."
