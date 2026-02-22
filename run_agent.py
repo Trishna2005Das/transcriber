@@ -1,69 +1,94 @@
+"""
+Voice AI Sales Agent - Orchestrator
+Connects ASR (port 8000) → Gemini LLM → TTS (port 8001)
+"""
 import asyncio
-import queue
 import json
-import re
+import io
 import sys
 import os
-import argparse
+import signal
+import queue
 import numpy as np
 import sounddevice as sd
+import soundfile as sf
+import requests
 import websockets
+import time
+
+# Add project root to path
+sys.path.insert(0, os.path.dirname(__file__))
 
 from app.db import init_db, create_session, get_session, update_session
 from app.gemini_brain import generate_reply
 
-# TTS Initialization (Load once)
-from TTS.api import TTS
-print("🔄 Loading TTS Model...")
-tts = TTS(model_name="tts_models/en/vctk/vits", progress_bar=False, gpu=False)
-tts_sample_rate = tts.synthesizer.output_sample_rate
+# --- Configuration ---
+ASR_WS_URL = "ws://localhost:8000/ws/live"
+TTS_HTTP_URL = "http://localhost:8001/speak"
+SILENCE_TIMEOUT = 1.5  # seconds of silence before processing
 
-# Configuration
-SAMPLE_RATE = 16000
-CHUNK_DURATION_MS = 100
+# --- Audio Capture Config ---
+SAMPLE_RATE = 16000          # Must match server expectation
+CHUNK_DURATION_MS = 100      # 100ms chunks
 CHUNK_SIZE = int(SAMPLE_RATE * CHUNK_DURATION_MS / 1000)
-SERVER_URI = "ws://localhost:8000/ws/live"
 CHANNELS = 1
-INTERRUPT_THRESHOLD = 0.05  # RMS threshold to trigger interruption
 
 audio_queue: queue.Queue = queue.Queue()
-tts_playing = False
-interrupted = False
 
 def audio_callback(indata, frames, time_info, status):
-    global tts_playing, interrupted
-    
+    """Called by sounddevice for every chunk of mic audio."""
     if status:
-        pass # Ignore overflows for smooth UX
+        pass
+    audio_queue.put(indata[:, 0].copy())
 
-    chunk = indata[:, 0].copy()
-    
-    # Interruption logic
-    if tts_playing:
-        rms = np.sqrt(np.mean(chunk**2))
-        if rms > INTERRUPT_THRESHOLD:
-            # User is speaking out loud while TTS is playing!
-            interrupted = True
-            sd.stop() # Immediately halt the TTS playback
-    else:
-        # Only queue audio for ASR when TTS is NOT playing (or until interrupted)
-        audio_queue.put(chunk)
+
+async def text_to_speech(text: str):
+    """Retrieve TTS audio and return (data, samplerate)."""
+    try:
+        loop = asyncio.get_event_loop()
+        def fetch():
+            response = requests.post(TTS_HTTP_URL, json={"text": text}, timeout=30)
+            if response.status_code == 200:
+                audio_data = io.BytesIO(response.content)
+                return sf.read(audio_data)
+            return None, None
+        return await loop.run_in_executor(None, fetch)
+    except Exception as e:
+        print(f"  ⚠️  TTS Error: {e}")
+        return None, None
+
 
 async def run_agent():
-    global tts_playing, interrupted
-    
-    print("=" * 60)
-    print("🤖 Voice AI Sales Agent Initializing...")
-    print("=" * 60)
-    
     init_db()
     session_id = create_session()
-    print(f"🗄️  Session created: {session_id}")
+    conversation = []
 
+    print("=" * 60)
+    print("  🎙️  Voice AI Sales Agent")
+    print("=" * 60)
+    print(f"  Session: {session_id}")
+    print(f"  ASR: {ASR_WS_URL}")
+    print(f"  TTS: {TTS_HTTP_URL}")
+    print("  Speak into your microphone. Press Ctrl+C to quit.")
+    print("=" * 60)
+
+    # Play greeting
+    greeting = "Hey there! I'm your TranscribePro assistant. What can I help you with today?"
+    print(f"\n  🤖 Agent: {greeting}")
+    conversation.append({"role": "assistant", "content": greeting})
+    update_session(session_id, conversation)
+    
+    greeting_data, greeting_sr = await text_to_speech(greeting)
+    if greeting_data is not None:
+        sd.play(greeting_data, samplerate=greeting_sr)
+        # Non-blocking wait based on audio duration
+        await asyncio.sleep(len(greeting_data) / greeting_sr)
+
+    # Connect to ASR WebSocket
     try:
-        async with websockets.connect(SERVER_URI, ping_interval=20, ping_timeout=30) as ws:
-            print("✅ Connected to ASR backend. Start speaking!")
-            print("   Press Ctrl+C to stop.\n")
+        async with websockets.connect(ASR_WS_URL, ping_interval=20, ping_timeout=30) as ws:
+            print("\n  ✅ Connected to ASR server!")
+            print("  🎤 Listening... (speak now)\n")
 
             stream = sd.InputStream(
                 samplerate=SAMPLE_RATE,
@@ -74,122 +99,135 @@ async def run_agent():
             )
             stream.start()
 
-            full_transcript = ""
-            last_unstable = ""
-            prev_display_lines = 0
-            
-            # Initial Greeting
-            history = get_session(session_id)
-            greeting = "Hi there! Are you looking to upgrade your automated workflows today?"
-            history.append({"role": "assistant", "content": greeting})
-            update_session(session_id, history)
-            
-            print(f"\n👽 Agent: {greeting}")
-            tts_playing = True
-            interrupted = False
-            wav = tts.tts(greeting)
-            sd.play(np.array(wav), samplerate=tts_sample_rate)
-            sd.wait()
-            tts_playing = False
-            
-            # Drain queue to avoid processing voice that was queued during TTS if loopback happened
-            while not audio_queue.empty():
-                try: audio_queue.get_nowait()
-                except queue.Empty: break
-
-            try:
+            async def sender_task():
                 while True:
-                    # Get mic audio
                     try:
-                        chunk = audio_queue.get(timeout=0.2)
+                        chunk = audio_queue.get_nowait()
+                        await ws.send(chunk.astype(np.float32).tobytes())
                     except queue.Empty:
-                        continue
-                        
-                    # Stream to WebSockets
-                    await ws.send(chunk.astype(np.float32).tobytes())
-                    
-                    # Receive Transcription
-                    msg = await ws.recv()
-                    data = json.loads(msg)
+                        await asyncio.sleep(0.01)
+                    except websockets.exceptions.ConnectionClosed:
+                        break
+
+            sender = asyncio.create_task(sender_task())
+
+            utterance = ""
+            last_audio_time = time.time()
+            processing = False
+            tts_task = None
+            playback_end_time = 0
+
+            while True:
+                try:
+                    message = await asyncio.wait_for(ws.recv(), timeout=60)
+                    data = json.loads(message)
                     
                     committed = data.get("committed", "")
-                    last_unstable = data.get("unstable", "")
+                    unstable = data.get("unstable", "")
+
+                    now = time.time()
                     
-                    # Live display logic
-                    display = (full_transcript + " " + committed).strip()
-                    if last_unstable: display += f"  \033[90m[{last_unstable}]\033[0m"
-                    
-                    if prev_display_lines > 0:
-                        sys.stdout.write(f"\033[{prev_display_lines}A")
-                        for _ in range(prev_display_lines):
-                            sys.stdout.write("\033[2K\n")
-                        sys.stdout.write(f"\033[{prev_display_lines}A")
+                    # If we heard ANY speech (committed or unstable)
+                    if committed or unstable:
+                        last_audio_time = now
                         
-                    term_width = os.get_terminal_size().columns if sys.stdout.isatty() else 80
-                    visible_len = len(display.replace("\033[90m", "").replace("\033[0m", ""))
-                    prev_display_lines = max(1, (visible_len + term_width - 1) // term_width)
-                    if display: print(f"🗣️  You: {display}", flush=True)
-                    
+                        # --- INTERRUPTION LOGIC ---
+                        # If TTS was currently playing, stop it immediately!
+                        if now < playback_end_time or processing:
+                            sd.stop()
+                            playback_end_time = 0
+                            if tts_task and not tts_task.done():
+                                tts_task.cancel()
+                            
+                            # Only print interrupt if we were actually processing/speaking
+                            if processing:
+                                print("\n  🛑 Interrupted by your voice!")
+                                print("\n  🎤 Listening...")
+                                
+                            processing = False
+
+                    # Append confirmed words to our buffer
                     if committed:
-                        full_transcript = (full_transcript + " " + committed).strip()
+                        utterance = (utterance + " " + committed).strip()
+
+                    # Display Live UI update
+                    display = utterance
+                    if unstable:
+                        display += f" \033[90m[{unstable}]\033[0m"
                     
-                    # When buffer_seconds goes to 0 or we get a clean slate, 
-                    # it means ASR detected sustained silence and locked in the utterance.
-                    if data.get("buffer_seconds", 0) < 0.5 and full_transcript:
-                        user_text = full_transcript.strip()
-                        if not user_text: continue
-                            
-                        # Complete sentence captured
-                        print("\n🤔 Agent is thinking...")
-                        
-                        history = get_session(session_id)
-                        history.append({"role": "user", "content": user_text})
-                        update_session(session_id, history)
-                        
-                        # Get AI Response
-                        reply = generate_reply(history)
-                        history.append({"role": "assistant", "content": reply})
-                        update_session(session_id, history)
-                        
-                        print(f"👽 Agent: {reply}")
-                        
-                        # Generate TTS
-                        wav = tts.tts(reply)
-                        
-                        # Play TTS and monitor for interruption
-                        tts_playing = True
-                        interrupted = False
-                        sd.play(np.array(wav), samplerate=tts_sample_rate)
-                        
-                        # Wait for playback to finish OR get interrupted
-                        while sd.get_stream().active and not interrupted:
-                            await asyncio.sleep(0.1)
-                            
-                        if interrupted:
-                            print("\n🛑 Agent interrupted by user!")
-                            
-                        tts_playing = False
-                        
-                        # Clean up state for the next turn
-                        full_transcript = ""
-                        prev_display_lines = 0
-                        
-                        # Drain the mic queue so leftover acoustic echo isn't processed
-                        while not audio_queue.empty():
-                            try: audio_queue.get_nowait()
-                            except queue.Empty: break
+                    if display:
+                        print(f"\r\033[2K  📝 {display}", end="", flush=True)
 
-            except KeyboardInterrupt:
-                print("\n⏹️  Stopping...")
-            finally:
-                stream.stop()
-                stream.close()
+                    # --- TRIGGER LLM ON SILENCE ---
+                    # If we have spoken words, and enough time has passed, send to Gemini!
+                    if utterance and not processing and now >= playback_end_time:
+                        if now - last_audio_time > SILENCE_TIMEOUT:
+                            processing = True
+                            final_text = utterance
+                            utterance = ""
+                            
+                            print(f"\r\033[2K  👤 You: {final_text}")
 
+                            conversation.append({"role": "user", "content": final_text})
+                            update_session(session_id, conversation)
+
+                            print("  🧠 Thinking...")
+                            
+                            async def handle_reply():
+                                # Run gemini in a background thread so we don't block asyncio
+                                loop = asyncio.get_event_loop()
+                                reply = await loop.run_in_executor(None, generate_reply, conversation)
+                                print(f"  🤖 Agent: {reply}")
+
+                                conversation.append({"role": "assistant", "content": reply})
+                                update_session(session_id, conversation)
+
+                                audio_data, sr = await text_to_speech(reply)
+                                if audio_data is not None:
+                                    sd.play(audio_data, samplerate=sr)
+                                    return time.time() + (len(audio_data) / sr)
+                                return time.time()
+
+                            tts_task = asyncio.create_task(handle_reply())
+                            
+                            def on_done(fut):
+                                nonlocal processing, playback_end_time, last_audio_time
+                                try:
+                                    playback_end_time = fut.result()
+                                except asyncio.CancelledError:
+                                    pass
+                                except Exception as e:
+                                    print(f"  ⚠️ Error handling reply: {e}")
+                                
+                                processing = False
+                                # Reset silence timer so we don't double trigger
+                                last_audio_time = time.time() 
+                                print("\n  🎤 Listening...\n")
+
+                            tts_task.add_done_callback(on_done)
+
+                except asyncio.TimeoutError:
+                    try:
+                        await ws.ping()
+                    except Exception:
+                        break
+            
+            # Clean up properly if we break the loop
+            sender.cancel()
+            stream.stop()
+            stream.close()
+
+    except websockets.exceptions.ConnectionClosedError:
+        print("\n  ❌ ASR connection closed.")
     except ConnectionRefusedError:
-        print("\n❌ Could not connect to ASR server. Ensure `uvicorn app.streaming.server:app` is running.")
+        print(f"\n  ❌ Cannot connect to ASR server at {ASR_WS_URL}")
+        print("  Make sure the ASR server is running!")
+    except KeyboardInterrupt:
+        print("\n\n  👋 Session ended. Goodbye!")
+
 
 if __name__ == "__main__":
     try:
         asyncio.run(run_agent())
     except KeyboardInterrupt:
-        pass
+        print("\n  Bye!")

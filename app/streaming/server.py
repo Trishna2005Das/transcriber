@@ -104,7 +104,15 @@ async def live(ws: WebSocket):
     
     try:
         while True:
-            audio = await ws.receive_bytes()
+            try:
+                audio = await ws.receive_bytes()
+            except WebSocketDisconnect:
+                print("\n  ❌ Client disconnected cleanly")
+                break
+            except Exception as e:
+                print(f"\n  ⚠️ WebSocket receive error: {e}")
+                break
+
             buffer.add(audio)
             raw_audio = buffer.get()
             buffer_sec = len(raw_audio) / 16000
@@ -278,9 +286,13 @@ async def live(ws: WebSocket):
                 })
                 
             except Exception as e:
-                print(f"❌ Error: {e}")
+                print(f"❌ Error during processing: {e}")
                 import traceback
                 traceback.print_exc()
 
     except WebSocketDisconnect:
-        print("Client disconnected")
+        print("\n  ❌ Client disconnected cleanly")
+    except Exception as e:
+        print(f"\n  ⚠️ Unexpected WebSocket error: {e}")
+    finally:
+        print("  🔒 Closing WebSocket session")

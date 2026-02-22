@@ -9,28 +9,32 @@ The end-to-end voice sales AI agent is now complete! It integrates:
 
 ## How to Run
 
-You need **two terminal windows**.
+You need **three terminal windows**.
 
-### Terminal 1: Start the ASR Server
-First, make sure the Whisper streaming server is running. This handles the heavy lifting of converting your voice to text.
+### Terminal 1: Start the ASR Server (Port 8000)
+```powershell
+# Activate the main virtual environment
+.\env\Scripts\Activate.ps1
 
-```bash
-# Activate your virtual environment first if needed
-source venv/bin/activate  # on Linux/Mac
-# .\env\Scripts\Activate.ps1  # on Windows
-
-# Run the server
+# Run the ASR server
 uvicorn app.streaming.server:app --host 0.0.0.0 --port 8000
 ```
 > Wait until you see `✅ Model loaded`.
 
-### Terminal 2: Start the Voice Agent
-Now, run the agent script. This script connects to the ASR server, talks to Gemini, and plays audio through your speakers.
+### Terminal 2: Start the TTS Server (Port 8001)
+```powershell
+# Activate the TTS virtual environment
+.\env_tts\Scripts\Activate.ps1
 
-```bash
-# Activate your virtual environment first if needed
-source venv/bin/activate  # on Linux/Mac
-# .\env\Scripts\Activate.ps1  # on Windows
+# Run the TTS server
+uvicorn app.tts_server:app --host 0.0.0.0 --port 8001
+```
+> Wait until you see `✅ TTS Model loaded`.
+
+### Terminal 3: Start the Voice Agent
+```powershell
+# Activate the main virtual environment
+.\env\Scripts\Activate.ps1
 
 # Run the voice agent
 python run_agent.py
