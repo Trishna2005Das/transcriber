@@ -5,6 +5,7 @@ __pycache__/
 # Virtual environments
 env/
 .venv/
+env_tts/
 venv/
 
 # Whisper / ASR models
@@ -23,4 +24,5 @@ simulation_output.txt
 .DS_Store
 Thumbs.db
 # Text outputs
-*.txt
+
+
