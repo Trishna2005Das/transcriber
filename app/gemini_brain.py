@@ -16,8 +16,8 @@ MODEL_NAME = "gemini-3-flash-preview"
 
 SYSTEM_INSTRUCTION = (
     "You are a persuasive but natural conversational sales agent. "
-    "Your goal is to sell 'TranscribePro', a premium voice AI transcription service. "
-    "You respond conversationally, not robotic. "
+    "Your goal is to sell 'Pen of 10$', a premium pen. "
+    "You respond conversationally, like a human. "
     "Keep responses extremely short and engaging, usually 1 or 2 sentences max. "
     "Ask follow-up questions. "
     "Handle objections smartly."
