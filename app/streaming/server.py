@@ -41,7 +41,7 @@ async def live(ws: WebSocket):
     MAX_BUFFER_SEC = 15.0             # trim buffer beyond this
     TRIM_TO_SEC = 10.0                # trim target
     MIN_BUFFER_SEC = 4.0              # minimum audio before first decode
-    SILENCE_ENERGY = 0.005            # RMS below this = silence
+    SILENCE_ENERGY = 0.0002           # RMS below this = silence
     SAFETY_MARGIN = 1                 # keep N agreed words uncommitted as extra safety
     SILENCE_FRAMES_REQUIRED = 15      # ~1.5s of sustained silence before utterance reset
                                       # (at 100ms chunks = 15 frames)

@@ -13,6 +13,9 @@ import os
 import sounddevice as sd
 import websockets
 import numpy as np
+import colorama
+
+colorama.init()
 
 # ── Config ───────────────────────────────────────────────────────────
 SAMPLE_RATE = 16000          # Must match server expectation

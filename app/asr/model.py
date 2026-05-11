@@ -16,7 +16,7 @@ model = WhisperModel(
 
 # HOTFIX: The converted model expects 128 mels (V3) but might default to 80 (V2).
 if hasattr(model.feature_extractor, "mel_filters") and model.feature_extractor.mel_filters.shape[0] == 80:
-    print("[ASR] ⚠️ Detected 80 mels, patching to 128 to match V3 model weights.")
+    print("[ASR] WARNING: Detected 80 mels, patching to 128 to match V3 model weights.")
     model.feature_extractor.mel_filters = librosa.filters.mel(sr=16000, n_fft=400, n_mels=128)
     model.feature_extractor.n_mels = 128
 

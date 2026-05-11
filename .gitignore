@@ -26,3 +26,7 @@ Thumbs.db
 # Text outputs
 
 
+# Databases
+*.sqlite
+*.db
+sessions.db
