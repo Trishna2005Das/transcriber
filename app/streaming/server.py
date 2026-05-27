@@ -11,6 +11,15 @@ from app.asr.model import transcribe as batch_transcribe
 from app.asr.fuzzy_normalizer import normalize_text
 from app.auth import authenticate_websocket, get_bucket, init_auth_db
 from app.logging_config import bind, clear, configure_logging, get_logger
+from app.metrics import (
+    asr_hallucinations_skipped_total,
+    asr_rate_limited_total,
+    asr_session_closed_total,
+    asr_session_started_total,
+    asr_transcription_latency_ms,
+    attach_metrics_endpoint,
+)
+from app.tracing import setup_tracing
 from faster_whisper import WhisperModel
 import librosa
 import asyncio
@@ -28,6 +37,8 @@ _ASR_BUCKETS = get_bucket("asr.frames", INBOUND_FRAME_BURST, INBOUND_FRAME_PER_S
 _ACTIVE_SESSIONS: dict[str, int] = {}
 
 app = FastAPI()
+attach_metrics_endpoint(app)
+setup_tracing("transcriber-asr", app)
 
 MODEL_PATH = os.path.abspath(os.environ.get("WHISPER_MODEL_DIR", "whisper-hinglish-ct2"))
 if not os.path.isdir(MODEL_PATH):
@@ -77,6 +88,8 @@ async def live(ws: WebSocket):
         peer=str(ws.client) if ws.client else None,
         key_id=api_key.key_id,
     )
+    asr_session_started_total.labels(key_id=api_key.key_id).inc()
+    close_reason = "client_disconnect"
     buffer = AudioBuffer()
     
     # ── Prefix Consistency Decoding state ────────────────────────
@@ -163,20 +176,24 @@ async def live(ws: WebSocket):
             if time.monotonic() - session_start > MAX_SESSION_SECONDS:
                 log.info("ws_session_duration_cap_reached", limit_sec=MAX_SESSION_SECONDS)
                 await ws.close(code=4408, reason="session duration cap")
+                close_reason = "duration_cap"
                 break
 
             try:
                 audio = await ws.receive_bytes()
             except WebSocketDisconnect:
                 log.info("ws_client_disconnected")
+                close_reason = "client_disconnect"
                 break
             except Exception as e:
                 log.warning("ws_receive_error", error=str(e), error_type=type(e).__name__)
+                close_reason = "receive_error"
                 break
 
             # Per-key inbound frame rate limit.
             if not _ASR_BUCKETS.take(api_key.key_id):
                 log.warning("ws_inbound_rate_limited", key_id=api_key.key_id)
+                asr_rate_limited_total.labels(key_id=api_key.key_id).inc()
                 await ws.send_json({"status": "rate_limited"})
                 continue
 
@@ -244,12 +261,16 @@ async def live(ws: WebSocket):
             try:
                 # ── Batch decode the entire buffer ───────────────
                 loop = asyncio.get_event_loop()
+                _decode_start = time.monotonic()
                 full_text = await loop.run_in_executor(
                     None,
                     batch_transcribe,
                     raw_audio
                 )
-                
+                asr_transcription_latency_ms.labels(key_id=api_key.key_id).observe(
+                    (time.monotonic() - _decode_start) * 1000
+                )
+
                 log.debug("asr_raw_decode", text=full_text, buffer_sec=round(buffer_sec, 2))
                 
                 # ⚠️ Use RAW words for stability comparison
@@ -277,6 +298,7 @@ async def live(ws: WebSocket):
                         buffer_sec=round(buffer_sec, 2),
                         min_expected=min_expected,
                     )
+                    asr_hallucinations_skipped_total.labels(key_id=api_key.key_id).inc()
 
                     # ── Trim buffer even during hallucination skips ──
                     # Otherwise buffer grows unbounded during long
@@ -373,13 +395,17 @@ async def live(ws: WebSocket):
 
     except WebSocketDisconnect:
         log.info("ws_client_disconnected")
+        close_reason = "client_disconnect"
     except Exception as e:
         log.exception("ws_unexpected_error", error=str(e), error_type=type(e).__name__)
+        close_reason = "unexpected_error"
     finally:
         log.info(
             "ws_session_closed",
             duration_sec=round(time.monotonic() - session_start, 2),
+            reason=close_reason,
         )
+        asr_session_closed_total.labels(key_id=api_key.key_id, reason=close_reason).inc()
         # Decrement concurrent-session counter for the key.
         remaining = _ACTIVE_SESSIONS.get(api_key.key_id, 1) - 1
         if remaining <= 0:

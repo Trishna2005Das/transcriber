@@ -4,6 +4,7 @@ from google import genai
 from dotenv import load_dotenv
 
 from app.logging_config import get_logger
+from app.metrics import gemini_replies_total, gemini_reply_latency_ms
 
 log = get_logger(__name__)
 
@@ -77,20 +78,26 @@ def generate_reply(conversation_history: list) -> str:
             ),
         )
         text = response.text or ""
+        latency_ms = int((time.monotonic() - start) * 1000)
         log.info(
             "gemini_reply_ok",
             model=MODEL_NAME,
             history_len=len(gemini_formatted),
             reply_len=len(text),
-            latency_ms=int((time.monotonic() - start) * 1000),
+            latency_ms=latency_ms,
         )
+        gemini_replies_total.labels(model=MODEL_NAME, status="ok").inc()
+        gemini_reply_latency_ms.labels(model=MODEL_NAME, status="ok").observe(latency_ms)
         return text
     except Exception as e:
+        latency_ms = int((time.monotonic() - start) * 1000)
         log.exception(
             "gemini_api_error",
             error=str(e),
             error_type=type(e).__name__,
             model=MODEL_NAME,
-            latency_ms=int((time.monotonic() - start) * 1000),
+            latency_ms=latency_ms,
         )
+        gemini_replies_total.labels(model=MODEL_NAME, status="error").inc()
+        gemini_reply_latency_ms.labels(model=MODEL_NAME, status="error").observe(latency_ms)
         return "Sorry, I'm having a little trouble connecting right now."

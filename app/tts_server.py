@@ -10,6 +10,13 @@ from pydantic import BaseModel, Field
 
 from app.auth import ApiKey, get_bucket, init_auth_db, require_api_key
 from app.logging_config import configure_logging, get_logger
+from app.metrics import (
+    attach_metrics_endpoint,
+    tts_rate_limited_total,
+    tts_synthesis_latency_ms,
+    tts_synthesis_total,
+)
+from app.tracing import setup_tracing
 
 configure_logging()
 log = get_logger(__name__)
@@ -57,6 +64,8 @@ _ensure_espeak_on_path()
 from TTS.api import TTS
 
 app = FastAPI(title="TTS Server")
+attach_metrics_endpoint(app)
+setup_tracing("transcriber-tts", app)
 
 TTS_MODEL_NAME = os.environ.get("TTS_MODEL_NAME", "tts_models/en/vctk/vits")
 TTS_USE_GPU = os.environ.get("TTS_USE_GPU", "false").lower() == "true"
@@ -87,6 +96,7 @@ async def speak(
     # Per-key rate limit.
     if not _TTS_BUCKET.take(key.key_id):
         log.warning("tts_rate_limited", key_id=key.key_id)
+        tts_rate_limited_total.labels(key_id=key.key_id).inc()
         raise HTTPException(
             status_code=429,
             detail="rate limit exceeded",
@@ -104,6 +114,7 @@ async def speak(
         log.exception(
             "tts_synthesis_failed", error=str(e), text_len=len(request.text), key_id=key.key_id
         )
+        tts_synthesis_total.labels(key_id=key.key_id, status="error").inc()
         raise HTTPException(status_code=500, detail=f"TTS synthesis failed: {e}") from e
 
     audio = np.array(wav, dtype=np.float32)
@@ -112,14 +123,17 @@ async def speak(
     sf.write(buffer, audio, tts.synthesizer.output_sample_rate, format="WAV")
     buffer.seek(0)
 
+    latency_ms = int((time.monotonic() - start) * 1000)
     log.info(
         "tts_synthesis_ok",
         key_id=key.key_id,
         text_len=len(request.text),
         audio_samples=len(audio),
         sample_rate=tts.synthesizer.output_sample_rate,
-        latency_ms=int((time.monotonic() - start) * 1000),
+        latency_ms=latency_ms,
     )
+    tts_synthesis_latency_ms.labels(key_id=key.key_id).observe(latency_ms)
+    tts_synthesis_total.labels(key_id=key.key_id, status="ok").inc()
 
     return StreamingResponse(
         buffer,
