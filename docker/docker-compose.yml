@@ -1,0 +1,92 @@
+# Local dev: ASR (GPU) + TTS (CPU) + Postgres + Redis.
+#
+# Postgres and Redis are not used in Phase 1 but are scaffolded here so the
+# Phase 2 migration is a config flip, not a stack bring-up.
+#
+# Run from repo root:
+#
+#   # mint a key first
+#   python scripts/manage_keys.py issue --name docker-dev --scopes asr,tts
+#   # plug the plaintext into .env (TRANSCRIBER_API_KEY=tx_...)
+#
+#   docker compose -f docker/docker-compose.yml up --build
+
+services:
+  asr:
+    build:
+      context: ..
+      dockerfile: docker/asr.Dockerfile
+    image: transcriber/asr:dev
+    ports:
+      - "8000:8000"
+    env_file:
+      - ../.env
+    environment:
+      ASR_DEVICE: cuda
+      LOG_FORMAT: json
+      SESSIONS_DB: /data/sessions.db
+      WHISPER_MODEL_DIR: /app/whisper-hinglish-ct2
+    volumes:
+      # Bind-mount the model dir so we can swap weights without rebuilding.
+      - ../whisper-hinglish-ct2:/app/whisper-hinglish-ct2:ro
+      - asr-data:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    depends_on:
+      - postgres
+      - redis
+    restart: unless-stopped
+
+  tts:
+    build:
+      context: ..
+      dockerfile: docker/tts.Dockerfile
+    image: transcriber/tts:dev
+    ports:
+      - "8001:8001"
+    env_file:
+      - ../.env
+    environment:
+      LOG_FORMAT: json
+      SESSIONS_DB: /data/sessions.db
+    volumes:
+      - asr-data:/data  # share the API-key store with ASR
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: transcriber
+      POSTGRES_PASSWORD: transcriber
+      POSTGRES_DB: transcriber
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U transcriber"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  asr-data:
+  postgres-data:
+  redis-data:
