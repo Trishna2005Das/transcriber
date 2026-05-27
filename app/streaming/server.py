@@ -1,6 +1,7 @@
 # app/streaming/server.py
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from .buffer import AudioBuffer
+from .silence_gate import SilenceGate
 import sys
 import os
 import time
@@ -12,8 +13,6 @@ from app.logging_config import bind, clear, configure_logging, get_logger
 from faster_whisper import WhisperModel
 import librosa
 import asyncio
-import numpy as np
-import re
 
 configure_logging()
 log = get_logger(__name__)
@@ -58,12 +57,18 @@ async def live(ws: WebSocket):
     MAX_BUFFER_SEC = 15.0             # trim buffer beyond this
     TRIM_TO_SEC = 10.0                # trim target
     MIN_BUFFER_SEC = 4.0              # minimum audio before first decode
-    SILENCE_ENERGY = 0.0002           # RMS below this = silence
     SAFETY_MARGIN = 1                 # keep N agreed words uncommitted as extra safety
     SILENCE_FRAMES_REQUIRED = 15      # ~1.5s of sustained silence before utterance reset
                                       # (at 100ms chunks = 15 frames)
     STALE_LIMIT = 10                  # force prev_hypothesis update after this many
                                       # stale (no-commit) decodes
+
+    # Adaptive silence gate replaces a per-device-tuned `SILENCE_ENERGY`
+    # magic constant. Calibrates on the first ~500 ms of audio.
+    silence_gate = SilenceGate(
+        sample_rate=16000,
+        multiplier=float(os.environ.get("SILENCE_GATE_MULTIPLIER", "3.0")),
+    )
     
     _PUNCT = str.maketrans('', '', '.,!?;:\'"()-')
     
@@ -147,10 +152,17 @@ async def live(ws: WebSocket):
             # ── Silence gate: check last 0.5s of audio ───────────
             tail_samples = int(0.5 * 16000)
             tail = raw_audio[-tail_samples:] if len(raw_audio) >= tail_samples else raw_audio
-            energy = float(np.sqrt(np.mean(tail.astype(np.float64) ** 2)))
+            is_silent, energy, threshold = silence_gate.is_silence(tail)
 
-            if energy < SILENCE_ENERGY:
+            if is_silent:
                 silence_frames += 1
+                log.debug(
+                    "silence_gate_below_threshold",
+                    energy=round(energy, 6),
+                    threshold=round(threshold, 6),
+                    noise_floor=round(silence_gate.noise_floor or 0.0, 6),
+                    silence_frames=silence_frames,
+                )
                 
                 # Only reset after SUSTAINED silence (not brief pauses)
                 if silence_frames >= SILENCE_FRAMES_REQUIRED:
