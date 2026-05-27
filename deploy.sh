@@ -1,62 +1,57 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# One-shot deploy: create single .venv, install pyproject extras, fetch
+# the Whisper model, then hand off to run.sh.
+#
+# Env knobs:
+#   VENV_DIR      — virtualenv directory (default: .venv)
+#   PYTHON        — python interpreter (default: python3)
+#   CUDA_VERSION  — "cu121", "cu118", "cpu", or "" (skip torch override).
+#                   When set, replaces the generic torch wheel with the
+#                   matching one from pytorch.org.
 
-# Exit immediately if a command exits with a non-zero status
-set -e
+set -euo pipefail
 
-echo "🚀 Starting Deployment Setup for Transcriber..."
+VENV_DIR="${VENV_DIR:-.venv}"
+PYTHON="${PYTHON:-python3}"
+CUDA_VERSION="${CUDA_VERSION:-cu121}"
 
-# 1. Check for Python
-if ! command -v python3 &> /dev/null && ! command -v python &> /dev/null; then
-    echo "❌ Error: Python could not be found. Please install Python and try again."
+echo "🚀 Deploying Transcriber"
+
+if ! command -v "$PYTHON" >/dev/null 2>&1; then
+    echo "❌ $PYTHON not found on PATH" >&2
     exit 1
 fi
 
-# 2. Create a virtual environment if it doesn't exist
-if [ ! -d "venv" ] && [ ! -d "env" ]; then
-    echo "📦 Creating a new Python virtual environment in 'venv'..."
-    python3 -m venv venv || python -m venv venv
+if [ ! -d "$VENV_DIR" ]; then
+    echo "📦 Creating venv at $VENV_DIR"
+    "$PYTHON" -m venv "$VENV_DIR"
 else
-    echo "✅ Virtual environment already exists."
+    echo "✅ Venv $VENV_DIR already exists"
 fi
 
-# 3. Activate the virtual environment
-echo "🔄 Activating virtual environment..."
-source ./venv/bin/activate || source ./venv/Scripts/activate || source ./env/bin/activate || source ./env/Scripts/activate
+# shellcheck disable=SC1091
+source "$VENV_DIR/bin/activate"
 
-# 4. Upgrade pip
-echo "⬆️  Upgrading pip..."
-python3 -m pip install --upgrade pip || python -m pip install --upgrade pip || pip install --upgrade pip
+echo "⬆️  Upgrading pip / wheel"
+python -m pip install --upgrade pip wheel
 
-# 5. Install dependencies
-pip install torch==2.5.1+cu121 torchaudio==2.5.1+cu121 torchvision==0.20.1+cu121 --index-url https://download.pytorch.org/whl/cu121
-if [ -f "requirements.txt" ]; then
-    echo "📥 Installing dependencies from requirements.txt..."
-    pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu121
-else
-    echo "⚠️  Warning: requirements.txt not found!"
+echo "📥 Installing project (editable) with [asr,tts,agent,dev] extras"
+pip install -e ".[asr,tts,agent,dev]"
+
+if [ -n "$CUDA_VERSION" ] && [ "$CUDA_VERSION" != "skip" ]; then
+    echo "🎯 Installing torch wheel for $CUDA_VERSION"
+    pip install --force-reinstall --no-deps \
+        "torch==2.5.1+$CUDA_VERSION" "torchaudio==2.5.1+$CUDA_VERSION" \
+        --index-url "https://download.pytorch.org/whl/$CUDA_VERSION"
 fi
 
-# 6. Create TTS Environment (env_tts)
-if [ ! -d "env_tts" ]; then
-    echo "📦 Creating a new Python virtual environment in 'env_tts'..."
-    python3 -m venv env_tts || python -m venv env_tts
-else
-    echo "✅ Virtual environment 'env_tts' already exists."
+if [ ! -d "whisper-hinglish-ct2" ]; then
+    echo "🧠 Fetching Whisper model"
+    python scripts/fetch_model.py || {
+        echo "⚠️  Model fetch failed — set WHISPER_MODEL_HF_REPO or WHISPER_MODEL_URL"
+        echo "    then re-run \`make download-model\` before \`./run.sh\`."
+    }
 fi
 
-echo "🔄 Activating TTS virtual environment..."
-source ./env_tts/bin/activate || source ./env_tts/Scripts/activate
-
-echo "⬆️  Upgrading pip in env_tts..."
-python3 -m pip install --upgrade pip || python -m pip install --upgrade pip || pip install --upgrade pip
-
-if [ -f "requirements_tts.txt" ]; then
-    echo "📥 Installing dependencies from requirements_tts.txt..."
-    pip install -r requirements_tts.txt
-else
-    echo "⚠️  Warning: requirements_tts.txt not found!"
-fi
-
-# 7. Start the whole AI system using run.sh
-echo "🌟 Setup complete! Starting the entire Voice AI Sales Agent..."
-bash ./run.sh
+echo "🌟 Setup complete. Starting services…"
+exec bash ./run.sh

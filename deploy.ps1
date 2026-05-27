@@ -1,54 +1,50 @@
 $ErrorActionPreference = "Stop"
 
-Write-Host "🚀 Starting Deployment Setup for Transcriber..." -ForegroundColor Green
+$VenvDir = if ($env:VENV_DIR) { $env:VENV_DIR } else { ".venv" }
+$Python = if ($env:PYTHON) { $env:PYTHON } else { "python" }
+$CudaVersion = if ($env:CUDA_VERSION) { $env:CUDA_VERSION } else { "cu121" }
 
-# 1. Check for Python
-if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
-    Write-Host "❌ Error: Python could not be found. Please install Python 3.10 and try again." -ForegroundColor Red
+Write-Host "🚀 Deploying Transcriber" -ForegroundColor Green
+
+if (-not (Get-Command $Python -ErrorAction SilentlyContinue)) {
+    Write-Host "❌ $Python not found on PATH" -ForegroundColor Red
     exit 1
 }
 
-# 2. Main Environment (env)
-if (-not (Test-Path "env")) {
-    Write-Host "📦 Creating a new Python virtual environment in 'env'..." -ForegroundColor Cyan
-    python -m venv env
+if (-not (Test-Path $VenvDir)) {
+    Write-Host "📦 Creating venv at $VenvDir" -ForegroundColor Cyan
+    & $Python -m venv $VenvDir
 } else {
-    Write-Host "✅ Virtual environment 'env' already exists." -ForegroundColor Green
+    Write-Host "✅ Venv $VenvDir already exists" -ForegroundColor Green
 }
 
-Write-Host "🔄 Activating main virtual environment..." -ForegroundColor Cyan
-& .\env\Scripts\Activate.ps1
+$activate = Join-Path $VenvDir "Scripts\Activate.ps1"
+if (-not (Test-Path $activate)) {
+    $activate = Join-Path $VenvDir "bin\Activate.ps1"
+}
+. $activate
 
-Write-Host "⬆️ Upgrading pip..." -ForegroundColor Cyan
-python -m pip install --upgrade pip
+Write-Host "⬆️ Upgrading pip / wheel" -ForegroundColor Cyan
+python -m pip install --upgrade pip wheel
 
-Write-Host "📥 Installing dependencies from requirements.txt..." -ForegroundColor Cyan
-pip install torch==2.5.1+cu121 torchaudio==2.5.1+cu121 torchvision==0.20.1+cu121 --index-url https://download.pytorch.org/whl/cu121
-if (Test-Path "requirements.txt") {
-    pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu121
-} else {
-    Write-Host "⚠️ Warning: requirements.txt not found!" -ForegroundColor Yellow
+Write-Host "📥 Installing project (editable) with [asr,tts,agent,dev] extras" -ForegroundColor Cyan
+pip install -e ".[asr,tts,agent,dev]"
+
+if ($CudaVersion -and $CudaVersion -ne "skip") {
+    Write-Host "🎯 Installing torch wheel for $CudaVersion" -ForegroundColor Cyan
+    pip install --force-reinstall --no-deps `
+        "torch==2.5.1+$CudaVersion" "torchaudio==2.5.1+$CudaVersion" `
+        --index-url "https://download.pytorch.org/whl/$CudaVersion"
 }
 
-# 3. TTS Environment (env_tts)
-if (-not (Test-Path "env_tts")) {
-    Write-Host "📦 Creating a new Python virtual environment in 'env_tts'..." -ForegroundColor Cyan
-    python -m venv env_tts
-} else {
-    Write-Host "✅ Virtual environment 'env_tts' already exists." -ForegroundColor Green
+if (-not (Test-Path "whisper-hinglish-ct2")) {
+    Write-Host "🧠 Fetching Whisper model" -ForegroundColor Cyan
+    try {
+        python scripts/fetch_model.py
+    } catch {
+        Write-Host "⚠️ Model fetch failed — set WHISPER_MODEL_HF_REPO or WHISPER_MODEL_URL" -ForegroundColor Yellow
+        Write-Host "   then re-run 'make download-model' before '.\run.ps1'." -ForegroundColor Yellow
+    }
 }
 
-Write-Host "🔄 Activating TTS virtual environment..." -ForegroundColor Cyan
-& .\env_tts\Scripts\Activate.ps1
-
-Write-Host "⬆️ Upgrading pip in env_tts..." -ForegroundColor Cyan
-python -m pip install --upgrade pip
-
-Write-Host "📥 Installing dependencies from requirements_tts.txt..." -ForegroundColor Cyan
-if (Test-Path "requirements_tts.txt") {
-    pip install -r requirements_tts.txt
-} else {
-    Write-Host "⚠️ Warning: requirements_tts.txt not found!" -ForegroundColor Yellow
-}
-
-Write-Host "🌟 Setup complete! You can now start the Voice AI using .\run.ps1" -ForegroundColor Green
+Write-Host "🌟 Setup complete. Start with '.\run.ps1'" -ForegroundColor Green
