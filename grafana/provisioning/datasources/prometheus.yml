@@ -1,0 +1,16 @@
+apiVersion: 1
+
+# Provisioning config for the local docker-compose dashboard stack. Set
+# `PROMETHEUS_URL` in the Grafana container env to point at your scrape
+# endpoint (default assumes a sibling Prometheus instance at
+# http://prometheus:9090 on the same compose network).
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: ${PROMETHEUS_URL:-http://prometheus:9090}
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: "15s"

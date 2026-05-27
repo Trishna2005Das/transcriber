@@ -1,0 +1,16 @@
+apiVersion: 1
+
+# Loads every JSON dashboard under /etc/grafana/provisioning/dashboards
+# at Grafana startup. Mount `grafana/dashboards/` at that path.
+
+providers:
+  - name: transcriber
+    orgId: 1
+    folder: Transcriber
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards
+      foldersFromFilesStructure: false
