@@ -56,3 +56,5 @@ logs/
 
 # Generated benchmark outputs
 benchmark/results/
+benchmark/audio/
+benchmark/manifest.jsonl

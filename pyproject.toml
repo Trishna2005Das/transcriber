@@ -70,9 +70,23 @@ dev = [
     "pip-tools==7.4.1",
 ]
 
+# Optional: OpenTelemetry tracing. No-op unless OTEL_TRACES_EXPORTER is set.
+obs = [
+    "opentelemetry-api==1.29.0",
+    "opentelemetry-sdk==1.29.0",
+    "opentelemetry-instrumentation-fastapi==0.50b0",
+    "opentelemetry-exporter-otlp==1.29.0",
+]
+
+# WER benchmark harness deps
+bench = [
+    "jiwer==3.0.5",
+    "tqdm==4.67.1",
+]
+
 # Convenience meta-extra: install everything for a single-box dev setup
 all = [
-    "transcriber[asr,tts,agent,dev]",
+    "transcriber[asr,tts,agent,dev,obs]",
 ]
 
 [project.scripts]

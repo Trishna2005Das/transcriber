@@ -1,0 +1,3 @@
+{"id": "demo-001", "audio": "benchmark/audio/demo-001.wav", "reference": "main aaj office nahi jaunga", "noise_profile": "clean", "code_switch_density": "high"}
+{"id": "demo-002", "audio": "benchmark/audio/demo-002.wav", "reference": "kal hum meeting ke baad call karenge", "noise_profile": "call-center", "code_switch_density": "medium"}
+{"id": "demo-003", "audio": "benchmark/audio/demo-003.wav", "reference": "yeh feature next sprint mein deploy hoga", "noise_profile": "mobile-speakerphone", "code_switch_density": "high"}
