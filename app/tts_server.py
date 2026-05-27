@@ -1,13 +1,43 @@
 import io
 import os
-import sys
+import platform
+import shutil
 import numpy as np
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-# Ensure espeak-ng is in the system PATH so TTS can find it
-os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
+
+def _ensure_espeak_on_path() -> None:
+    """Coqui TTS shells out to `espeak-ng` for phoneme generation.
+
+    On Linux/macOS we expect it on PATH already (`apt install espeak-ng` or
+    `brew install espeak`). On Windows the installer puts it at a known
+    location but doesn't always add it to PATH, so we probe and prepend.
+    """
+    if shutil.which("espeak-ng") or shutil.which("espeak"):
+        return
+
+    if platform.system() == "Windows":
+        candidates = [
+            r"C:\Program Files\eSpeak NG",
+            r"C:\Program Files (x86)\eSpeak NG",
+        ]
+        for cand in candidates:
+            if os.path.isdir(cand):
+                os.environ["PATH"] = cand + os.pathsep + os.environ.get("PATH", "")
+                if shutil.which("espeak-ng") or shutil.which("espeak"):
+                    return
+
+    raise RuntimeError(
+        "espeak-ng not found on PATH. Install it before starting the TTS server:\n"
+        "  Linux:   sudo apt install espeak-ng\n"
+        "  macOS:   brew install espeak\n"
+        "  Windows: https://github.com/espeak-ng/espeak-ng/releases"
+    )
+
+
+_ensure_espeak_on_path()
 
 from TTS.api import TTS
 
