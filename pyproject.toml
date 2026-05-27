@@ -84,6 +84,12 @@ bench = [
     "tqdm==4.67.1",
 ]
 
+# Phase 2 multi-tenant store (Postgres + async jobs)
+store = [
+    "psycopg[binary]==3.2.4",
+    "psycopg-pool==3.2.6",
+]
+
 # Convenience meta-extra: install everything for a single-box dev setup
 all = [
     "transcriber[asr,tts,agent,dev,obs]",
