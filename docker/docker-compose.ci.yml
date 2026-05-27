@@ -1,0 +1,28 @@
+# Compose override for the CI integration job.
+#
+# - Drops the `deploy.resources.devices` GPU reservation so the stack can
+#   come up on a GitHub-hosted runner.
+# - Turns on AUTH_DISABLED so integration tests don't need to mint a key
+#   inside the container before talking to the services.
+# - Does NOT try to bring ASR fully up — it still needs `whisper-hinglish-ct2`
+#   to import. The CI job only starts `tts`, `postgres`, `redis`; the
+#   integration suite's ASR fixture probes the port and skips if absent.
+#
+# Usage:
+#   docker compose -f docker/docker-compose.yml -f docker/docker-compose.ci.yml \
+#       up -d tts postgres redis
+
+services:
+  asr:
+    deploy:
+      resources: {}     # remove the gpu reservation
+    environment:
+      AUTH_DISABLED: "true"
+      ASR_DEVICE: cpu
+      ASR_COMPUTE_TYPE: int8
+    profiles: ["full"]  # do not start by default in CI
+
+  tts:
+    environment:
+      AUTH_DISABLED: "true"
+      LOG_FORMAT: json
