@@ -15,8 +15,15 @@ import re
 app = FastAPI()
 
 print("🔄 Loading fine-tuned Hinglish model...")
-MODEL_PATH = os.path.abspath("whisper-hinglish-ct2")
-GLOBAL_MODEL = WhisperModel(MODEL_PATH, device="cuda", compute_type="int8")
+MODEL_PATH = os.path.abspath(os.environ.get("WHISPER_MODEL_DIR", "whisper-hinglish-ct2"))
+if not os.path.isdir(MODEL_PATH):
+    raise FileNotFoundError(
+        f"Whisper model directory not found at {MODEL_PATH!r}. "
+        "Run `make download-model` to fetch the weights."
+    )
+DEVICE = os.environ.get("ASR_DEVICE", "cuda")
+COMPUTE_TYPE = os.environ.get("ASR_COMPUTE_TYPE", "int8")
+GLOBAL_MODEL = WhisperModel(MODEL_PATH, device=DEVICE, compute_type=COMPUTE_TYPE)
 
 if hasattr(GLOBAL_MODEL.feature_extractor, "mel_filters") and GLOBAL_MODEL.feature_extractor.mel_filters.shape[0] == 80:
     print("[Streaming] ⚠️ Patching to 128 mels for V3 model")

@@ -4,14 +4,23 @@ import os
 import librosa
 import numpy as np
 
-DEVICE = "cuda"
-MODEL_PATH = os.path.abspath("whisper-hinglish-ct2")
+DEVICE = os.environ.get("ASR_DEVICE", "cuda")
+COMPUTE_TYPE = os.environ.get("ASR_COMPUTE_TYPE", "int8")
+MODEL_PATH = os.path.abspath(os.environ.get("WHISPER_MODEL_DIR", "whisper-hinglish-ct2"))
+
+if not os.path.isdir(MODEL_PATH):
+    raise FileNotFoundError(
+        f"Whisper model directory not found at {MODEL_PATH!r}. "
+        "Run `make download-model` (with WHISPER_MODEL_HF_REPO or "
+        "WHISPER_MODEL_URL set) to fetch the weights, or set WHISPER_MODEL_DIR "
+        "to point at an existing directory."
+    )
 
 # Initialize model
 model = WhisperModel(
     MODEL_PATH,
     device=DEVICE,
-    compute_type="int8"
+    compute_type=COMPUTE_TYPE,
 )
 
 # HOTFIX: The converted model expects 128 mels (V3) but might default to 80 (V2).
