@@ -9,6 +9,7 @@ import uuid
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 from app.asr.model import transcribe as batch_transcribe
 from app.asr.fuzzy_normalizer import normalize_text
+from app.auth import authenticate_websocket, get_bucket, init_auth_db
 from app.logging_config import bind, clear, configure_logging, get_logger
 from faster_whisper import WhisperModel
 import librosa
@@ -16,6 +17,15 @@ import asyncio
 
 configure_logging()
 log = get_logger(__name__)
+init_auth_db()
+
+# Limits / rate config (per key, overridable via env).
+MAX_SESSION_SECONDS = float(os.environ.get("ASR_MAX_SESSION_SECONDS", "600"))  # 10 min
+MAX_CONCURRENT_PER_KEY = int(os.environ.get("ASR_MAX_CONCURRENT_PER_KEY", "3"))
+INBOUND_FRAME_BURST = int(os.environ.get("ASR_FRAME_BURST", "200"))           # burst frames
+INBOUND_FRAME_PER_SEC = float(os.environ.get("ASR_FRAMES_PER_SEC", "20.0"))  # 20 frames/s sustained
+_ASR_BUCKETS = get_bucket("asr.frames", INBOUND_FRAME_BURST, INBOUND_FRAME_PER_SEC)
+_ACTIVE_SESSIONS: dict[str, int] = {}
 
 app = FastAPI()
 
@@ -39,11 +49,34 @@ log.info("streaming_model_loaded", path=MODEL_PATH)
 
 @app.websocket("/ws/live")
 async def live(ws: WebSocket):
-    await ws.accept()
     session_id = uuid.uuid4().hex[:12]
     bind(session_id=session_id)
+    api_key = await authenticate_websocket(ws, scope="asr")
+    if api_key is None:
+        clear()
+        return
+
+    # Cap concurrent sessions per key.
+    active = _ACTIVE_SESSIONS.get(api_key.key_id, 0)
+    if active >= MAX_CONCURRENT_PER_KEY:
+        log.warning(
+            "ws_session_rejected_concurrent_limit",
+            key_id=api_key.key_id,
+            active=active,
+            limit=MAX_CONCURRENT_PER_KEY,
+        )
+        await ws.close(code=4429, reason="concurrent session limit")
+        clear()
+        return
+    _ACTIVE_SESSIONS[api_key.key_id] = active + 1
+    bind(key_id=api_key.key_id)
+
     session_start = time.monotonic()
-    log.info("ws_session_started", peer=str(ws.client) if ws.client else None)
+    log.info(
+        "ws_session_started",
+        peer=str(ws.client) if ws.client else None,
+        key_id=api_key.key_id,
+    )
     buffer = AudioBuffer()
     
     # ── Prefix Consistency Decoding state ────────────────────────
@@ -126,6 +159,12 @@ async def live(ws: WebSocket):
     
     try:
         while True:
+            # Hard session-duration cap.
+            if time.monotonic() - session_start > MAX_SESSION_SECONDS:
+                log.info("ws_session_duration_cap_reached", limit_sec=MAX_SESSION_SECONDS)
+                await ws.close(code=4408, reason="session duration cap")
+                break
+
             try:
                 audio = await ws.receive_bytes()
             except WebSocketDisconnect:
@@ -134,6 +173,12 @@ async def live(ws: WebSocket):
             except Exception as e:
                 log.warning("ws_receive_error", error=str(e), error_type=type(e).__name__)
                 break
+
+            # Per-key inbound frame rate limit.
+            if not _ASR_BUCKETS.take(api_key.key_id):
+                log.warning("ws_inbound_rate_limited", key_id=api_key.key_id)
+                await ws.send_json({"status": "rate_limited"})
+                continue
 
             buffer.add(audio)
             raw_audio = buffer.get()
@@ -335,4 +380,10 @@ async def live(ws: WebSocket):
             "ws_session_closed",
             duration_sec=round(time.monotonic() - session_start, 2),
         )
+        # Decrement concurrent-session counter for the key.
+        remaining = _ACTIVE_SESSIONS.get(api_key.key_id, 1) - 1
+        if remaining <= 0:
+            _ACTIVE_SESSIONS.pop(api_key.key_id, None)
+        else:
+            _ACTIVE_SESSIONS[api_key.key_id] = remaining
         clear()

@@ -23,8 +23,9 @@ from app.db import init_db, create_session, get_session, update_session
 from app.gemini_brain import generate_reply
 
 # --- Configuration ---
-ASR_WS_URL = "ws://localhost:8000/ws/live"
-TTS_HTTP_URL = "http://localhost:8001/speak"
+ASR_WS_URL = os.environ.get("ASR_WS_URL", "ws://localhost:8000/ws/live")
+TTS_HTTP_URL = os.environ.get("TTS_HTTP_URL", "http://localhost:8001/speak")
+TRANSCRIBER_API_KEY = os.environ.get("TRANSCRIBER_API_KEY")  # bearer for ASR + TTS
 SILENCE_TIMEOUT = 1.5  # seconds of silence before processing
 
 # --- Audio Capture Config ---
@@ -53,8 +54,14 @@ async def text_to_speech(text: str):
         loop = asyncio.get_event_loop()
 
         def fetch():
+            headers = {}
+            if TRANSCRIBER_API_KEY:
+                headers["Authorization"] = f"Bearer {TRANSCRIBER_API_KEY}"
             response = requests.post(
-                TTS_HTTP_URL, json={"text": text}, timeout=TTS_REQUEST_TIMEOUT
+                TTS_HTTP_URL,
+                json={"text": text},
+                timeout=TTS_REQUEST_TIMEOUT,
+                headers=headers,
             )
             response.raise_for_status()
             audio_data = io.BytesIO(response.content)
@@ -92,9 +99,16 @@ async def run_agent():
         # Non-blocking wait based on audio duration
         await asyncio.sleep(len(greeting_data) / greeting_sr)
 
-    # Connect to ASR WebSocket
+    # Connect to ASR WebSocket — token passed via `bearer.<token>` subprotocol
+    # so it never appears in URL/access logs.
+    subprotocols = [f"bearer.{TRANSCRIBER_API_KEY}"] if TRANSCRIBER_API_KEY else None
     try:
-        async with websockets.connect(ASR_WS_URL, ping_interval=20, ping_timeout=30) as ws:
+        async with websockets.connect(
+            ASR_WS_URL,
+            ping_interval=20,
+            ping_timeout=30,
+            subprotocols=subprotocols,
+        ) as ws:
             print("\n  ✅ Connected to ASR server!")
             print("  🎤 Listening... (speak now)\n")
 

@@ -4,14 +4,23 @@ import platform
 import shutil
 import time
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.auth import ApiKey, get_bucket, init_auth_db, require_api_key
 from app.logging_config import configure_logging, get_logger
 
 configure_logging()
 log = get_logger(__name__)
+init_auth_db()
+
+# Rate limit per key: capacity 5 burst, refill 1/sec.
+_TTS_BUCKET = get_bucket(
+    "tts.speak",
+    capacity=int(os.environ.get("TTS_RATE_BURST", "5")),
+    refill_per_sec=float(os.environ.get("TTS_RATE_PER_SEC", "1.0")),
+)
 
 
 def _ensure_espeak_on_path() -> None:
@@ -68,9 +77,21 @@ class SpeakRequest(BaseModel):
 
 
 @app.post("/speak")
-async def speak(request: SpeakRequest):
+async def speak(
+    request: SpeakRequest,
+    key: ApiKey = Depends(require_api_key(scope="tts")),
+):
     """Generate speech from text and return WAV audio bytes."""
     import soundfile as sf
+
+    # Per-key rate limit.
+    if not _TTS_BUCKET.take(key.key_id):
+        log.warning("tts_rate_limited", key_id=key.key_id)
+        raise HTTPException(
+            status_code=429,
+            detail="rate limit exceeded",
+            headers={"Retry-After": "1"},
+        )
 
     # Reject control characters that espeak-ng chokes on (NUL, ESC etc).
     if any(ord(c) < 0x20 and c not in "\n\r\t" for c in request.text):
@@ -80,18 +101,20 @@ async def speak(request: SpeakRequest):
     try:
         wav = tts.tts(text=request.text, speaker=request.speaker)
     except Exception as e:
-        log.exception("tts_synthesis_failed", error=str(e), text_len=len(request.text))
+        log.exception(
+            "tts_synthesis_failed", error=str(e), text_len=len(request.text), key_id=key.key_id
+        )
         raise HTTPException(status_code=500, detail=f"TTS synthesis failed: {e}") from e
 
     audio = np.array(wav, dtype=np.float32)
 
-    # Write to in-memory WAV buffer
     buffer = io.BytesIO()
     sf.write(buffer, audio, tts.synthesizer.output_sample_rate, format="WAV")
     buffer.seek(0)
 
     log.info(
         "tts_synthesis_ok",
+        key_id=key.key_id,
         text_len=len(request.text),
         audio_samples=len(audio),
         sample_rate=tts.synthesizer.output_sample_rate,

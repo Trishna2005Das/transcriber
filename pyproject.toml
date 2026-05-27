@@ -23,6 +23,9 @@ dependencies = [
     "rich==14.2.0",
     "websockets==16.0",
     "httpx==0.28.1",
+    "argon2-cffi==23.1.0",
+    "slowapi==0.1.9",
+    "prometheus-client==0.21.1",
 ]
 
 [project.optional-dependencies]
