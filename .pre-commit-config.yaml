@@ -1,0 +1,65 @@
+# Pre-commit hooks. Install once per clone:
+#
+#   pip install pre-commit
+#   pre-commit install
+#
+# Run against everything at any time:
+#
+#   pre-commit run --all-files
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=512]
+      - id: detect-private-key
+      - id: mixed-line-ending
+        args: [--fix=lf]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.5
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/psf/black
+    rev: 24.10.0
+    hooks:
+      - id: black
+        # Run after ruff-format. Black is strictly more conservative on
+        # quote style and string concatenation, so this is a no-op on
+        # already-ruff-formatted code and acts as belt-and-suspenders.
+        files: \.py$
+        exclude: ^(benchmark/data/manifest\.example\.jsonl)$
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.13.0
+    hooks:
+      - id: mypy
+        # Only type-check the application package and our scripts.
+        # Tests use a lot of dynamic patterns and would generate noise.
+        files: ^(app/|scripts/|benchmark/data/loader\.py|db/migrate\.py)
+        additional_dependencies:
+          - pydantic==2.12.5
+          - structlog==25.4.0
+          - types-requests
+        args:
+          - --ignore-missing-imports
+          - --no-strict-optional
+          - --explicit-package-bases
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
+        # Catches accidentally-committed secrets (Gemini keys, AWS,
+        # etc.) before they reach `git push`. The .env leak in
+        # `f67f73d` / `d4ee5d4` is exactly what this prevents.
