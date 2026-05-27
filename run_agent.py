@@ -42,16 +42,24 @@ def audio_callback(indata, frames, time_info, status):
     audio_queue.put(indata[:, 0].copy())
 
 
+TTS_REQUEST_TIMEOUT = float(os.environ.get("TTS_REQUEST_TIMEOUT", "15"))
+
+
 async def text_to_speech(text: str):
-    """Retrieve TTS audio and return (data, samplerate)."""
+    """Retrieve TTS audio and return (data, samplerate). Both are None on failure."""
+    if not text or not text.strip():
+        return None, None
     try:
         loop = asyncio.get_event_loop()
+
         def fetch():
-            response = requests.post(TTS_HTTP_URL, json={"text": text}, timeout=30)
-            if response.status_code == 200:
-                audio_data = io.BytesIO(response.content)
-                return sf.read(audio_data)
-            return None, None
+            response = requests.post(
+                TTS_HTTP_URL, json={"text": text}, timeout=TTS_REQUEST_TIMEOUT
+            )
+            response.raise_for_status()
+            audio_data = io.BytesIO(response.content)
+            return sf.read(audio_data)
+
         return await loop.run_in_executor(None, fetch)
     except Exception as e:
         print(f"  ⚠️  TTS Error: {e}")
@@ -112,38 +120,41 @@ async def run_agent():
             sender = asyncio.create_task(sender_task())
 
             utterance = ""
-            last_audio_time = time.time()
+            last_audio_time = time.monotonic()
             processing = False
             tts_task = None
-            playback_end_time = 0
+            playback_end_time = 0.0
 
             while True:
                 try:
                     message = await asyncio.wait_for(ws.recv(), timeout=60)
                     data = json.loads(message)
-                    
+
                     committed = data.get("committed", "")
                     unstable = data.get("unstable", "")
 
-                    now = time.time()
-                    
+                    now = time.monotonic()
+
                     # If we heard ANY speech (committed or unstable)
                     if committed or unstable:
                         last_audio_time = now
-                        
+
                         # --- INTERRUPTION LOGIC ---
                         # If TTS was currently playing, stop it immediately!
                         if now < playback_end_time or processing:
-                            sd.stop()
-                            playback_end_time = 0
+                            try:
+                                sd.stop()
+                            except Exception as e:
+                                print(f"  ⚠️ sd.stop failed: {e}")
+                            playback_end_time = 0.0
                             if tts_task and not tts_task.done():
                                 tts_task.cancel()
-                            
+
                             # Only print interrupt if we were actually processing/speaking
                             if processing:
                                 print("\n  🛑 Interrupted by your voice!")
                                 print("\n  🎤 Listening...")
-                                
+
                             processing = False
 
                     # Append confirmed words to our buffer
@@ -154,7 +165,7 @@ async def run_agent():
                     display = utterance
                     if unstable:
                         display += f" \033[90m[{unstable}]\033[0m"
-                    
+
                     if display:
                         print(f"\r\033[2K  📝 {display}", end="", flush=True)
 
@@ -165,46 +176,56 @@ async def run_agent():
                             processing = True
                             final_text = utterance
                             utterance = ""
-                            
+
                             print(f"\r\033[2K  👤 You: {final_text}")
 
                             conversation.append({"role": "user", "content": final_text})
                             update_session(session_id, conversation)
 
                             print("  🧠 Thinking...")
-                            
+
                             async def handle_reply():
-                                # Run gemini in a background thread so we don't block asyncio
-                                loop = asyncio.get_event_loop()
-                                reply = await loop.run_in_executor(None, generate_reply, conversation)
-                                print(f"  🤖 Agent: {reply}")
-
-                                conversation.append({"role": "assistant", "content": reply})
-                                update_session(session_id, conversation)
-
-                                audio_data, sr = await text_to_speech(reply)
-                                if audio_data is not None:
-                                    sd.play(audio_data, samplerate=sr)
-                                    return time.time() + (len(audio_data) / sr)
-                                return time.time()
-
-                            tts_task = asyncio.create_task(handle_reply())
-                            
-                            def on_done(fut):
+                                # `nonlocal` so the finally block can guarantee the
+                                # agent never gets stuck in `processing=True` no
+                                # matter what fails inside.
                                 nonlocal processing, playback_end_time, last_audio_time
+                                played = False
                                 try:
-                                    playback_end_time = fut.result()
+                                    loop = asyncio.get_event_loop()
+                                    reply = await loop.run_in_executor(
+                                        None, generate_reply, conversation
+                                    )
+                                    if not reply or not str(reply).strip():
+                                        print("  ⚠️ Gemini returned empty reply; skipping turn")
+                                        return
+                                    print(f"  🤖 Agent: {reply}")
+
+                                    conversation.append({"role": "assistant", "content": reply})
+                                    update_session(session_id, conversation)
+
+                                    audio_data, sr = await text_to_speech(reply)
+                                    if audio_data is None or sr is None or len(audio_data) == 0:
+                                        print("  ⚠️ TTS returned empty audio; skipping playback")
+                                        return
+                                    sd.play(audio_data, samplerate=sr)
+                                    playback_end_time = time.monotonic() + (len(audio_data) / sr)
+                                    played = True
                                 except asyncio.CancelledError:
-                                    pass
+                                    # Interrupt path is normal; let it bubble up
+                                    # so the task ends in a CANCELLED state.
+                                    raise
                                 except Exception as e:
                                     print(f"  ⚠️ Error handling reply: {e}")
-                                
-                                processing = False
-                                # Reset silence timer so we don't double trigger
-                                last_audio_time = time.time() 
-                                print("\n  🎤 Listening...\n")
+                                finally:
+                                    processing = False
+                                    last_audio_time = time.monotonic()
+                                    if not played:
+                                        # Make sure we don't gate the next turn on a
+                                        # stale playback_end_time from a prior reply.
+                                        playback_end_time = time.monotonic()
+                                    print("\n  🎤 Listening...\n")
 
-                            tts_task.add_done_callback(on_done)
+                            tts_task = asyncio.create_task(handle_reply())
 
                 except asyncio.TimeoutError:
                     try:
