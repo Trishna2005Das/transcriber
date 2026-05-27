@@ -1,6 +1,11 @@
 import os
+import time
 from google import genai
 from dotenv import load_dotenv
+
+from app.logging_config import get_logger
+
+log = get_logger(__name__)
 
 load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
@@ -12,7 +17,7 @@ if not GEMINI_API_KEY:
 client = genai.Client(api_key=GEMINI_API_KEY)
 
 # Use the stable production model
-MODEL_NAME = "gemini-3-flash-preview"
+MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview")
 
 SYSTEM_INSTRUCTION = (
     "You are a persuasive but natural conversational sales agent. "
@@ -44,34 +49,48 @@ def format_history_for_gemini(conversation_history: list):
 
 def generate_reply(conversation_history: list) -> str:
     """
-    conversation_history format: 
+    conversation_history format:
     [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!..."}]
-    
+
     We limit the context sent to Gemini to the last 10 messages (5 turns).
     """
-    history_to_send = conversation_history[-10:] if len(conversation_history) > 10 else conversation_history
+    history_to_send = (
+        conversation_history[-10:] if len(conversation_history) > 10 else conversation_history
+    )
     gemini_formatted = format_history_for_gemini(history_to_send)
-    
+
+    if not gemini_formatted:
+        log.info("gemini_empty_history_default_greeting")
+        return "Hello! How can I help you today?"
+
+    if gemini_formatted[-1]["role"] != "user":
+        log.info("gemini_skipped_non_user_tail")
+        return "I'm sorry, could you repeat that?"
+
+    start = time.monotonic()
     try:
-        if not gemini_formatted:
-            return "Hello! How can I help you today?"
-            
-        # Extract the latest user message
-        if gemini_formatted[-1]["role"] == "user":
-            user_msg = gemini_formatted[-1]["parts"][0]["text"]
-            
-            # Use the new generate_content API with system instructions and chat history
-            response = client.models.generate_content(
-                model=MODEL_NAME,
-                contents=gemini_formatted,
-                config=genai.types.GenerateContentConfig(
-                    system_instruction=SYSTEM_INSTRUCTION
-                )
-            )
-            return response.text
-        else:
-            return "I'm sorry, could you repeat that?"
-            
+        response = client.models.generate_content(
+            model=MODEL_NAME,
+            contents=gemini_formatted,
+            config=genai.types.GenerateContentConfig(
+                system_instruction=SYSTEM_INSTRUCTION
+            ),
+        )
+        text = response.text or ""
+        log.info(
+            "gemini_reply_ok",
+            model=MODEL_NAME,
+            history_len=len(gemini_formatted),
+            reply_len=len(text),
+            latency_ms=int((time.monotonic() - start) * 1000),
+        )
+        return text
     except Exception as e:
-        print(f"Gemini API Error: {e}")
+        log.exception(
+            "gemini_api_error",
+            error=str(e),
+            error_type=type(e).__name__,
+            model=MODEL_NAME,
+            latency_ms=int((time.monotonic() - start) * 1000),
+        )
         return "Sorry, I'm having a little trouble connecting right now."

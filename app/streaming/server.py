@@ -3,18 +3,23 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from .buffer import AudioBuffer
 import sys
 import os
+import time
+import uuid
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 from app.asr.model import transcribe as batch_transcribe
 from app.asr.fuzzy_normalizer import normalize_text
+from app.logging_config import bind, clear, configure_logging, get_logger
 from faster_whisper import WhisperModel
 import librosa
 import asyncio
 import numpy as np
 import re
 
+configure_logging()
+log = get_logger(__name__)
+
 app = FastAPI()
 
-print("🔄 Loading fine-tuned Hinglish model...")
 MODEL_PATH = os.path.abspath(os.environ.get("WHISPER_MODEL_DIR", "whisper-hinglish-ct2"))
 if not os.path.isdir(MODEL_PATH):
     raise FileNotFoundError(
@@ -23,18 +28,23 @@ if not os.path.isdir(MODEL_PATH):
     )
 DEVICE = os.environ.get("ASR_DEVICE", "cuda")
 COMPUTE_TYPE = os.environ.get("ASR_COMPUTE_TYPE", "int8")
+log.info("streaming_model_loading", path=MODEL_PATH, device=DEVICE, compute_type=COMPUTE_TYPE)
 GLOBAL_MODEL = WhisperModel(MODEL_PATH, device=DEVICE, compute_type=COMPUTE_TYPE)
 
 if hasattr(GLOBAL_MODEL.feature_extractor, "mel_filters") and GLOBAL_MODEL.feature_extractor.mel_filters.shape[0] == 80:
-    print("[Streaming] ⚠️ Patching to 128 mels for V3 model")
+    log.warning("mel_filter_mismatch_patched", from_mels=80, to_mels=128)
     GLOBAL_MODEL.feature_extractor.mel_filters = librosa.filters.mel(sr=16000, n_fft=400, n_mels=128)
     GLOBAL_MODEL.feature_extractor.n_mels = 128
 
-print("✅ Model loaded")
+log.info("streaming_model_loaded", path=MODEL_PATH)
 
 @app.websocket("/ws/live")
 async def live(ws: WebSocket):
     await ws.accept()
+    session_id = uuid.uuid4().hex[:12]
+    bind(session_id=session_id)
+    session_start = time.monotonic()
+    log.info("ws_session_started", peer=str(ws.client) if ws.client else None)
     buffer = AudioBuffer()
     
     # ── Prefix Consistency Decoding state ────────────────────────
@@ -114,10 +124,10 @@ async def live(ws: WebSocket):
             try:
                 audio = await ws.receive_bytes()
             except WebSocketDisconnect:
-                print("\n  ❌ Client disconnected cleanly")
+                log.info("ws_client_disconnected")
                 break
             except Exception as e:
-                print(f"\n  ⚠️ WebSocket receive error: {e}")
+                log.warning("ws_receive_error", error=str(e), error_type=type(e).__name__)
                 break
 
             buffer.add(audio)
@@ -183,7 +193,7 @@ async def live(ws: WebSocket):
                     raw_audio
                 )
                 
-                print(f"RAW: {full_text}")  # diagnostic
+                log.debug("asr_raw_decode", text=full_text, buffer_sec=round(buffer_sec, 2))
                 
                 # ⚠️ Use RAW words for stability comparison
                 # Normalization happens AFTER commit to avoid
@@ -204,14 +214,23 @@ async def live(ws: WebSocket):
                 # real one.
                 min_expected = max(2, len(prev_hypothesis) // 3) if prev_hypothesis else 2
                 if buffer_sec > 5.0 and len(cur_words) <= min_expected:
-                    print(f"  ⚠ SKIP hallucination ({len(cur_words)} words on {buffer_sec:.1f}s)")
-                    
+                    log.warning(
+                        "asr_hallucination_skipped",
+                        word_count=len(cur_words),
+                        buffer_sec=round(buffer_sec, 2),
+                        min_expected=min_expected,
+                    )
+
                     # ── Trim buffer even during hallucination skips ──
                     # Otherwise buffer grows unbounded during long
                     # hallucination stretches (e.g. Busyakshakshakshan)
                     if buffer_sec > MAX_BUFFER_SEC:
                         buffer.trim(buffer_sec - TRIM_TO_SEC)
-                        print(f"  🔪 Trimmed buffer during hallucination ({buffer_sec:.1f}s → {TRIM_TO_SEC}s)")
+                        log.info(
+                            "asr_buffer_trimmed_during_hallucination",
+                            from_sec=round(buffer_sec, 2),
+                            to_sec=TRIM_TO_SEC,
+                        )
                     
                     await ws.send_json({
                         "status": "ok",
@@ -293,13 +312,15 @@ async def live(ws: WebSocket):
                 })
                 
             except Exception as e:
-                print(f"❌ Error during processing: {e}")
-                import traceback
-                traceback.print_exc()
+                log.exception("asr_processing_error", error=str(e), error_type=type(e).__name__)
 
     except WebSocketDisconnect:
-        print("\n  ❌ Client disconnected cleanly")
+        log.info("ws_client_disconnected")
     except Exception as e:
-        print(f"\n  ⚠️ Unexpected WebSocket error: {e}")
+        log.exception("ws_unexpected_error", error=str(e), error_type=type(e).__name__)
     finally:
-        print("  🔒 Closing WebSocket session")
+        log.info(
+            "ws_session_closed",
+            duration_sec=round(time.monotonic() - session_start, 2),
+        )
+        clear()

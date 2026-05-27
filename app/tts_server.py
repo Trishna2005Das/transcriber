@@ -2,10 +2,16 @@ import io
 import os
 import platform
 import shutil
+import time
 import numpy as np
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from app.logging_config import configure_logging, get_logger
+
+configure_logging()
+log = get_logger(__name__)
 
 
 def _ensure_espeak_on_path() -> None:
@@ -43,17 +49,21 @@ from TTS.api import TTS
 
 app = FastAPI(title="TTS Server")
 
-print("⏳ Loading TTS model...")
+TTS_MODEL_NAME = os.environ.get("TTS_MODEL_NAME", "tts_models/en/vctk/vits")
+TTS_USE_GPU = os.environ.get("TTS_USE_GPU", "false").lower() == "true"
+MAX_TEXT_CHARS = int(os.environ.get("TTS_MAX_TEXT_CHARS", "2000"))
+
+log.info("tts_model_loading", model=TTS_MODEL_NAME, gpu=TTS_USE_GPU)
 tts = TTS(
-    model_name="tts_models/en/vctk/vits",
+    model_name=TTS_MODEL_NAME,
     progress_bar=False,
-    gpu=False
+    gpu=TTS_USE_GPU,
 )
-print("✅ TTS Model loaded!")
+log.info("tts_model_loaded", model=TTS_MODEL_NAME)
 
 
 class SpeakRequest(BaseModel):
-    text: str
+    text: str = Field(..., min_length=1, max_length=MAX_TEXT_CHARS)
     speaker: str = "p225"  # Default VCTK speaker
 
 
@@ -62,7 +72,17 @@ async def speak(request: SpeakRequest):
     """Generate speech from text and return WAV audio bytes."""
     import soundfile as sf
 
-    wav = tts.tts(text=request.text, speaker=request.speaker)
+    # Reject control characters that espeak-ng chokes on (NUL, ESC etc).
+    if any(ord(c) < 0x20 and c not in "\n\r\t" for c in request.text):
+        raise HTTPException(status_code=400, detail="text contains control characters")
+
+    start = time.monotonic()
+    try:
+        wav = tts.tts(text=request.text, speaker=request.speaker)
+    except Exception as e:
+        log.exception("tts_synthesis_failed", error=str(e), text_len=len(request.text))
+        raise HTTPException(status_code=500, detail=f"TTS synthesis failed: {e}") from e
+
     audio = np.array(wav, dtype=np.float32)
 
     # Write to in-memory WAV buffer
@@ -70,13 +90,21 @@ async def speak(request: SpeakRequest):
     sf.write(buffer, audio, tts.synthesizer.output_sample_rate, format="WAV")
     buffer.seek(0)
 
+    log.info(
+        "tts_synthesis_ok",
+        text_len=len(request.text),
+        audio_samples=len(audio),
+        sample_rate=tts.synthesizer.output_sample_rate,
+        latency_ms=int((time.monotonic() - start) * 1000),
+    )
+
     return StreamingResponse(
         buffer,
         media_type="audio/wav",
-        headers={"Content-Disposition": "inline; filename=speech.wav"}
+        headers={"Content-Disposition": "inline; filename=speech.wav"},
     )
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "model": "tts_models/en/vctk/vits"}
+    return {"status": "ok", "model": TTS_MODEL_NAME}
