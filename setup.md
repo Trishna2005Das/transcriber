@@ -1,4 +1,6 @@
-# 🛠️ Setup Guide
+# 🛠️ Setup Guide (legacy)
+
+> ⚠️ **Deprecated.** The current install flow is `make install` against the single `pyproject.toml`. See the Quick Start in `README.md`. This file is kept for reference on the two-venv pre-pyproject workflow.
 
 Complete step-by-step instructions to set up this project after cloning.
 

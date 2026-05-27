@@ -1,3 +1,43 @@
+# Transcriber — Hinglish real-time ASR + agent
+
+Real-time Hinglish (Hindi + English) ASR on FastAPI + WebSockets + faster-whisper, with an optional Gemini-driven voice agent and Coqui TTS playback.
+
+## Quick start
+
+Prerequisites: Python 3.10–3.12, `espeak-ng` on PATH (`apt install espeak-ng` / `brew install espeak`), and a CUDA-capable GPU for the ASR server (CPU also works at lower throughput). Set up `.env` from `.env.example` and put your `GEMINI_API_KEY` in it.
+
+```bash
+make install          # single venv with [asr,tts,agent,dev] extras
+make download-model   # fetch the whisper-hinglish-ct2 weights
+make run              # boots ASR (:8000) + TTS (:8001) + agent
+```
+
+Individual services:
+
+```bash
+make run-asr     # ASR WebSocket only on :8000
+make run-tts     # TTS HTTP only on :8001
+make run-agent   # mic → ASR → Gemini → TTS loop (needs the two above)
+```
+
+GPU torch is pinned to a generic `2.5.1`. For CUDA 12.1 builds, install the matching wheel after `make install`:
+
+```bash
+.venv/bin/pip install torch==2.5.1+cu121 torchaudio==2.5.1+cu121 \
+  --index-url https://download.pytorch.org/whl/cu121
+```
+
+To freeze exact versions with hashes for reproducible deploys, regenerate the lockfile when dependencies change:
+
+```bash
+make lock     # writes requirements.lock
+make sync     # installs from requirements.lock with --require-hashes
+```
+
+See `setup.md` for the older two-venv manual setup (deprecated; kept as reference).
+
+---
+
 # 🏗️ Architecture Overview
 
 The project is a real-time Hinglish (Hindi + English) ASR (Automatic Speech Recognition) system built on FastAPI + WebSockets + faster-whisper. It uses a fine-tuned Whisper V3 model (CTranslate2 INT8 quantized) for low-latency streaming transcription.
@@ -21,8 +61,10 @@ transcriber/
 │       ├── engine.py         ← StreamingEngine (word-level commit logic)
 │       ├── server.py         ← FastAPI + WebSocket /ws/live endpoint
 │       └── hinglish_normalizer.py ← Hindi script → Roman cleanup
-├── whisper-hinglish-ct2/     ← Fine-tuned CTranslate2 model weights
-├── requirements.txt
+├── whisper-hinglish-ct2/     ← Fine-tuned CTranslate2 model weights (gitignored, fetched by `make download-model`)
+├── pyproject.toml             ← single source of truth for dependencies, with [asr]/[tts]/[agent] extras
+├── Makefile                   ← install / lock / run targets
+├── scripts/fetch_model.py     ← downloads whisper-hinglish-ct2 weights
 ├── run.sh
 └── test_ws.py / test_normalization_fix.py
 ```

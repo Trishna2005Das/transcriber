@@ -1,8 +1,0 @@
-# TTS Environment Requirements
-# Install in env_tts: pip install -r requirements_tts.txt
-TTS
-numpy
-sounddevice
-soundfile
-fastapi
-uvicorn

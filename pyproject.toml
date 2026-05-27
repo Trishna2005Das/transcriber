@@ -1,0 +1,92 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "transcriber"
+version = "0.1.0"
+description = "Hinglish real-time ASR + Gemini agent + TTS"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = { text = "Proprietary" }
+authors = [{ name = "Trishna Das", email = "trishnadas7897@gmail.com" }]
+
+# Core runtime — every entry point needs these. Heavy ML deps live in extras.
+dependencies = [
+    "fastapi==0.128.0",
+    "uvicorn[standard]==0.40.0",
+    "pydantic==2.12.5",
+    "python-dotenv==1.0.1",
+    "structlog==25.4.0",
+    "numpy==2.2.6",
+    "soundfile==0.13.1",
+    "rich==14.2.0",
+    "websockets==16.0",
+    "httpx==0.28.1",
+]
+
+[project.optional-dependencies]
+# ASR server: faster-whisper + audio preprocessing
+asr = [
+    "faster-whisper==1.2.1",
+    "ctranslate2==4.6.3",
+    "librosa==0.11.0",
+    "scipy==1.15.3",
+    "soxr==1.0.0",
+    "silero-vad==6.2.0",
+    "indic-transliteration==2.3.75",
+    "rapidfuzz==3.10.1",
+    "huggingface-hub==0.36.0",
+    "tokenizers==0.22.2",
+    "transformers==4.57.6",
+    "onnxruntime==1.23.2",
+    "av==16.1.0",
+    "torch==2.5.1",
+    "torchaudio==2.5.1",
+]
+
+# TTS server: Coqui VITS
+tts = [
+    "TTS==0.22.0",
+    "sounddevice==0.5.1",
+]
+
+# Agent loop: Gemini LLM + audio capture
+agent = [
+    "google-genai==1.2.0",
+    "sounddevice==0.5.1",
+    "aiosqlite==0.20.0",
+]
+
+# Dev tools
+dev = [
+    "pytest==8.4.1",
+    "pytest-asyncio==0.24.0",
+    "ruff==0.8.5",
+    "mypy==1.13.0",
+    "pip-tools==7.4.1",
+]
+
+# Convenience meta-extra: install everything for a single-box dev setup
+all = [
+    "transcriber[asr,tts,agent,dev]",
+]
+
+[project.scripts]
+transcriber-agent = "run_agent:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C4", "SIM"]
+ignore = ["E501"]  # line length handled by formatter
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests", "app"]
+python_files = ["test_*.py", "*_test.py"]
