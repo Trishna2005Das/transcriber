@@ -33,13 +33,18 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import traceback
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from benchmark.backends import BACKENDS, Backend, timed_transcribe
+from benchmark.data import (
+    BenchmarkSample,
+    ManifestValidationError,
+    load_manifest as _load_manifest,
+    validate_audio,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,17 +61,25 @@ class SampleResult:
     error: str | None = None
 
 
-def load_manifest(path: Path) -> list[dict]:
-    samples: list[dict] = []
-    with open(path) as f:
-        for line_no, raw in enumerate(f, start=1):
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
+def load_manifest(path: Path, *, validate_audio_shape: bool = True) -> list[BenchmarkSample]:
+    """Load + validate the manifest. Exits with a structured error report
+    on any schema / referent / audio-shape problem."""
+    try:
+        samples = _load_manifest(path, repo_root=REPO_ROOT)
+    except ManifestValidationError as e:
+        sys.exit("manifest validation failed:\n" + "\n".join(e.errors))
+    except FileNotFoundError:
+        sys.exit(f"manifest not found: {path}")
+
+    if validate_audio_shape:
+        audio_problems: list[str] = []
+        for s in samples:
             try:
-                samples.append(json.loads(line))
-            except json.JSONDecodeError as e:
-                sys.exit(f"manifest line {line_no}: {e}")
+                validate_audio(s, repo_root=REPO_ROOT)
+            except ManifestValidationError as e:
+                audio_problems.extend(e.errors)
+        if audio_problems:
+            sys.exit("audio validation failed:\n" + "\n".join(audio_problems))
     return samples
 
 
@@ -105,7 +118,7 @@ def score(reference: str, hypothesis: str) -> tuple[float, float]:
 
 
 def run(
-    samples: list[dict],
+    samples: list[BenchmarkSample],
     backends: list[Backend],
     progress: bool,
 ) -> list[SampleResult]:
@@ -117,24 +130,19 @@ def run(
 
     results: list[SampleResult] = []
     for sample in iterator:
-        sid = sample["id"]
-        audio = REPO_ROOT / sample["audio"]
-        reference = sample["reference"]
-        if not audio.is_file():
-            print(f"[warn] {sid}: audio missing at {audio}")
-            continue
+        audio = REPO_ROOT / sample.audio
         for backend in backends:
             try:
                 hypothesis, latency = timed_transcribe(backend, str(audio))
-                wer, cer = score(reference, hypothesis)
+                wer, cer = score(sample.reference, hypothesis)
                 results.append(
-                    SampleResult(sid, backend.name, reference, hypothesis, wer, cer, latency)
+                    SampleResult(sample.id, backend.name, sample.reference, hypothesis, wer, cer, latency)
                 )
             except Exception as e:
                 traceback.print_exc()
                 results.append(
                     SampleResult(
-                        sid, backend.name, reference, "", 1.0, 1.0, 0.0, error=str(e)
+                        sample.id, backend.name, sample.reference, "", 1.0, 1.0, 0.0, error=str(e)
                     )
                 )
     return results
@@ -151,7 +159,6 @@ def aggregate(results: list[SampleResult]) -> dict[str, dict[str, float]]:
     summary: dict[str, dict[str, float]] = {}
     for backend, rows in per_backend.items():
         ok_rows = [r for r in rows if r.error is None]
-        n = len(ok_rows) or 1
         summary[backend] = {
             "n_samples": len(rows),
             "n_ok": len(ok_rows),
@@ -209,9 +216,15 @@ def main() -> int:
         help="output path (a sibling .md file is also written)",
     )
     parser.add_argument("--no-progress", action="store_true")
+    parser.add_argument(
+        "--skip-audio-validation",
+        action="store_true",
+        help="skip 16kHz/mono/length checks (e.g. when running against a "
+             "synthetic manifest in CI)",
+    )
     args = parser.parse_args()
 
-    samples = load_manifest(args.manifest)
+    samples = load_manifest(args.manifest, validate_audio_shape=not args.skip_audio_validation)
     if not samples:
         sys.exit("manifest is empty")
     print(f"loaded {len(samples)} samples from {args.manifest}")

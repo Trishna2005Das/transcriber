@@ -58,3 +58,4 @@ logs/
 benchmark/results/
 benchmark/audio/
 benchmark/manifest.jsonl
+benchmark/data/manifest.jsonl

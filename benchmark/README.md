@@ -12,13 +12,20 @@ building the model.
 ```
 benchmark/
 ├── README.md
-├── audio/                  ← .wav samples (NOT committed; gitignored)
-├── manifest.example.jsonl  ← schema reference; copy to manifest.jsonl
-├── manifest.jsonl          ← actual samples + human transcriptions
-├── backends.py             ← ASR adapters
-├── run.py                  ← CLI runner
-└── results/                ← timestamped JSON + Markdown outputs
+├── audio/                       ← .wav samples (NOT committed; gitignored)
+├── data/
+│   ├── README.md                ← annotation conventions (read first)
+│   ├── loader.py                ← schema + validation
+│   ├── manifest.example.jsonl   ← schema reference; committed
+│   └── manifest.jsonl           ← actual samples (NOT committed)
+├── backends.py                  ← ASR adapters
+├── run.py                       ← CLI runner
+└── results/                     ← timestamped JSON + Markdown outputs
 ```
+
+**Before you add a single sample, read [benchmark/data/README.md](data/README.md).**
+The conventions there (romanization, lowercase, sample rate, noise
+profiles) are what makes the WER scoreboard meaningful.
 
 ## Quick start
 
@@ -33,16 +40,16 @@ benchmark/
    landline (8 kHz upsampled), mobile speakerphone. Annotate code-switch
    density (low / medium / high). Drop the audio under `benchmark/audio/`.
 
-3. Write a manifest at `benchmark/manifest.jsonl`. One JSON object per
-   line, schema:
+3. Write a manifest at `benchmark/data/manifest.jsonl`. One JSON object per
+   line — schema and conventions in `benchmark/data/README.md`. Example:
 
    ```json
    {"id": "s001", "audio": "benchmark/audio/s001.wav", "reference": "main aaj office nahi jaunga", "noise_profile": "clean", "code_switch_density": "high"}
    ```
 
-   Human transcriptions are load-bearing. Pick a romanization convention
-   (Roman by default; pure Devanagari OK if you commit to it). Document
-   it. Inconsistent ground truth makes the WER numbers meaningless.
+   The loader (`benchmark/data/loader.py`) validates every line against
+   a strict pydantic schema and checks audio shape (16 kHz / mono /
+   length) before any backend runs.
 
 4. Export the API keys for the hosted backends you want to compare
    against:
@@ -58,7 +65,7 @@ benchmark/
 
    ```bash
    python benchmark/run.py \
-       --manifest benchmark/manifest.jsonl \
+       --manifest benchmark/data/manifest.jsonl \
        --backends local,whisper-large-v3,sarvam,deepgram \
        --output benchmark/results/$(date +%F).json
    ```
