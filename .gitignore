@@ -30,3 +30,29 @@ Thumbs.db
 *.sqlite
 *.db
 sessions.db
+
+# Secrets / environment
+.env
+.env.*
+!.env.example
+
+# Build artefacts / packaging
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+.coverage.*
+
+# uv / pip-tools
+.uv/
+uv.lock.bak
+
+# Logs
+logs/
+
+# Generated benchmark outputs
+benchmark/results/
