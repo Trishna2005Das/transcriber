@@ -11,7 +11,5 @@
     "build": "mkdir -p public && cp -r frontend/. public/",
     "dev": "vercel dev"
   },
-  "dependencies": {
-    "ws": "8.18.0"
-  }
+  "dependencies": {}
 }

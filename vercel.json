@@ -4,12 +4,8 @@
   "outputDirectory": "public",
   "framework": null,
   "functions": {
-    "api/ws.js": {
-      "maxDuration": 60
+    "api/transcribe.js": {
+      "maxDuration": 15
     }
-  },
-  "rewrites": [
-    { "source": "/api/ws", "destination": "/api/ws" },
-    { "source": "/api/health", "destination": "/api/health" }
-  ]
+  }
 }
