@@ -1,8 +1,8 @@
-// api/transcribe.js — POST a WAV chunk, get a transcript back.
+// api/transcribe.js - POST a WAV chunk, get a transcript back.
 //
 // Why HTTP instead of WebSocket:
 //   Vercel Node serverless does not forward WS upgrade frames to the
-//   function — the platform terminates the connection at the edge.
+//   function - the platform terminates the connection at the edge.
 //   `ws.handleUpgrade` works on a long-lived Node server, not here.
 //   Edge-runtime WebSockets exist but use a different API; for a
 //   3 s-per-chunk demo, HTTP POST is the simpler and more reliable path.
@@ -10,17 +10,17 @@
 // Request:
 //   POST /api/transcribe
 //   Content-Type: audio/wav
-//   Body: WAV bytes (PCM 16, mono, 16 kHz — encoded by the browser)
+//   Body: WAV bytes (PCM 16, mono, 16 kHz - encoded by the browser)
 //
 // Response (200):
 //   { "text": "..." }
 //
 // Errors:
-//   400 — missing/empty body
-//   429 — Groq daily quota or our per-IP limit hit
-//   500 — Groq other / GROQ_API_KEY missing
+//   400 - missing/empty body
+//   429 - Groq daily quota or our per-IP limit hit
+//   500 - Groq other / GROQ_API_KEY missing
 //
-// The Groq language hint is intentionally absent — Hinglish is
+// The Groq language hint is intentionally absent - Hinglish is
 // code-switching by definition; forcing 'hi' transliterates English,
 // forcing 'en' drops Hindi. Auto-detect is the right trade-off here.
 // `temperature=0` also intentional: cuts down on Whisper's well-known
@@ -38,7 +38,7 @@ const PER_IP_WINDOW_MS = 3_600_000;
 const ipBucket = new Map();
 
 // Same conservative hallucination blocklist as the previous WS handler.
-// Full-string match, case-insensitive — letting "thanks" inside a real
+// Full-string match, case-insensitive - letting "thanks" inside a real
 // sentence through is more important than catching every artefact.
 const HALLUCINATION_PATTERNS = [
   /^thanks?\s+for\s+watching[.!]?$/i,
@@ -170,7 +170,7 @@ export default async function handler(req, res) {
   const text = (payload.text || '').trim();
 
   if (!text || isHallucination(text)) {
-    // 200 with empty text — the client treats this as "nothing to append".
+    // 200 with empty text - the client treats this as "nothing to append".
     res.status(200).json({ text: '' });
     return;
   }

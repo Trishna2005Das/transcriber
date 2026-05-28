@@ -36,6 +36,6 @@ venv/
 *.sqlite
 *.db
 
-# Whisper weights — must NEVER ship here (this branch uses Groq's API)
+# Whisper weights - must NEVER ship here (this branch uses Groq's API)
 whisper-hinglish-ct2/
 *.bin

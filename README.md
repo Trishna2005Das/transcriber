@@ -1,6 +1,6 @@
-# Hinglish Live Transcription — Demo
+# Hinglish Live Transcription - Demo
 
-Speak in Hindi, English, or both — get a live transcript in your
+Speak in Hindi, English, or both - get a live transcript in your
 browser. Built as the public-facing demo for a larger Hinglish ASR
 project; powered by Whisper Large v3 Turbo via [Groq](https://groq.com)
 because Groq's hardware is 200× faster than self-hosting on a free
@@ -9,7 +9,7 @@ PaaS would ever be.
 **🔗 Live demo:** _add the Vercel URL here once D-4.10 ships_
 
 > _GIF / 10-second screen recording of the demo working goes here once
-> recorded — drop it at `docs/demo.gif` and link with
+> recorded - drop it at `docs/demo.gif` and link with
 > `![demo](docs/demo.gif)`._
 
 ---
@@ -36,7 +36,7 @@ PaaS would ever be.
              │  HTTPS POST
              ▼
 ┌──────────────────────────────────────────────────────────┐
-│  Groq Cloud — whisper-large-v3-turbo                     │
+│  Groq Cloud - whisper-large-v3-turbo                     │
 │  ─ 216× real-time, ~150 ms for 5 s of audio              │
 │  ─ Free tier: 2 000 requests/day, no credit card         │
 └──────────────────────────────────────────────────────────┘
@@ -47,7 +47,7 @@ endpoint with zero runtime dependencies (Node 20's built-in `fetch`
 and `FormData` cover everything) and a sub-2 s cold start.
 
 > **Why HTTP and not WebSocket?** Vercel Node serverless terminates
-> WebSocket upgrade requests at the edge — they never reach the
+> WebSocket upgrade requests at the edge - they never reach the
 > function. WS over Vercel needs the Edge runtime (different API) or
 > Fluid Compute (beta). HTTP POST per 3-second chunk is simpler, runs
 > on any host, and the UX is indistinguishable for a per-chunk demo.
@@ -90,7 +90,7 @@ warms the Lambda (~1–2 s); subsequent requests are ~300 ms per
 
 ## Deploy
 
-`[OPS]`-flagged steps from the runbook —
+`[OPS]`-flagged steps from the runbook -
 see [`Documentation/HINGLISH_DEMO_BRANCH_RUNBOOK.md`](https://github.com/trishnadas7897/transcriber/blob/develop/Documentation/HINGLISH_DEMO_BRANCH_RUNBOOK.md)
 on the `develop` branch for the full sequence:
 
@@ -100,14 +100,14 @@ on the `develop` branch for the full sequence:
 3. **Set the Vercel production branch to `demo`** (not `main`). This
    prevents the production stack on `develop` from ever deploying here.
 4. Add `GROQ_API_KEY` as a Vercel env var (Production, Preview,
-   Development — all three).
+   Development - all three).
 5. Deploy. First deploy may take a minute while Vercel installs `ws`.
 
 ## Limits
 
 - **60 seconds per session.** The WebSocket handler closes the
   connection at the cap. Refresh to start a new one.
-- **5 sessions per IP per hour.** In-memory rate limit — sufficient
+- **5 sessions per IP per hour.** In-memory rate limit - sufficient
   for "recruiter clicks the demo," not for a public abuse target.
 - **~2 000 transcriptions per day** shared across all visitors
   (the Groq free-tier ceiling). When hit, the UI surfaces
@@ -115,13 +115,13 @@ on the `develop` branch for the full sequence:
 - **English / Hindi / Hinglish only.** Language auto-detected; no
   manual override.
 - **No persistence.** Transcripts live in browser memory; refresh and
-  they're gone. Deliberate — this is a demo, not a meeting recorder.
+  they're gone. Deliberate - this is a demo, not a meeting recorder.
 
 ## Two branches, one repo
 
 | Branch | Purpose | Architecture |
 |---|---|---|
-| **[`develop`](https://github.com/trishnadas7897/transcriber/tree/develop)** | Production reference architecture — what I'd ship to paying customers | Multi-tenant Postgres + RLS, structured logging, Prometheus + Grafana dashboards, GitHub Actions CI/CD to GHCR, on-call runbooks, GPU-hosted fine-tuned Hinglish Whisper + Gemini agent + Coqui TTS |
+| **[`develop`](https://github.com/trishnadas7897/transcriber/tree/develop)** | Production reference architecture - what I'd ship to paying customers | Multi-tenant Postgres + RLS, structured logging, Prometheus + Grafana dashboards, GitHub Actions CI/CD to GHCR, on-call runbooks, GPU-hosted fine-tuned Hinglish Whisper + Gemini agent + Coqui TTS |
 | **`demo` (this branch)** | Public live URL on the resume | Vercel Node proxy + Groq Whisper API + vanilla JS frontend, ₹0/month |
 
 They never merge. Why? They're different products. The production
@@ -142,16 +142,16 @@ minutes and per-chunk latency measured in seconds. Groq gives
 sub-second latency for free, no credit card, no DevOps.
 
 The fine-tuned Hinglish Whisper model that the production branch loads
-is on the `develop` side — see the project-context doc on that branch
+is on the `develop` side - see the project-context doc on that branch
 for the architecture. Live transcription via Groq is the right tool for
 the demo job; the fine-tune is a research deliverable shown via
 WER benchmarks (`benchmark/` on `develop`), not a live URL.
 
 ## Credits
 
-- [Groq](https://groq.com) — hardware that makes Whisper Large v3 Turbo
+- [Groq](https://groq.com) - hardware that makes Whisper Large v3 Turbo
   feel real-time.
-- [OpenAI Whisper](https://github.com/openai/whisper) — the underlying
+- [OpenAI Whisper](https://github.com/openai/whisper) - the underlying
   model.
 - Built with [`ws`](https://github.com/websockets/ws) and the Web
   Audio API.

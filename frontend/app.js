@@ -1,4 +1,4 @@
-// app.js — capture mic, encode 3 s WAV chunks, POST to /api/transcribe.
+// app.js - capture mic, encode 3 s WAV chunks, POST to /api/transcribe.
 //
 // No WebSockets: Vercel Node serverless can't hold long-lived upgrade
 // connections. HTTP POST per chunk gives us the same UX (the user sees
@@ -233,7 +233,7 @@ async function postChunk(blob) {
         } else {
           setStatus(detail || 'Transcription failed.', 'error');
         }
-        // Hard fail — stop recording so the user knows.
+        // Hard fail - stop recording so the user knows.
         if (res.status === 429 || res.status === 500) stopRecording();
         return;
       }
@@ -322,7 +322,7 @@ async function startRecording() {
 
   recording = true;
   sessionStart = Date.now();
-  setStatus('Listening — speak now', 'live');
+  setStatus('Listening - speak now', 'live');
   setBtnState('recording', 'Stop');
   startViz();
   timerInterval = setInterval(updateTimer, 250);
@@ -339,7 +339,7 @@ function flushPending(isFinal) {
   }
   pendingChunks = [];
   pendingSamples = 0;
-  // Skip a too-short tail (<300 ms) on session end — Whisper hallucinates badly on it.
+  // Skip a too-short tail (<300 ms) on session end - Whisper hallucinates badly on it.
   if (isFinal && merged.length < TARGET_SAMPLE_RATE * 0.3) return;
   postChunk(encodeWav(merged));
 }
@@ -363,8 +363,8 @@ function stopRecording(reason) {
   };
   inflight.finally(finalize);
 
-  if (processorNode) { try { processorNode.disconnect(); } catch {} processorNode = null; }
-  if (analyser) { try { analyser.disconnect(); } catch {} analyser = null; }
+  if (processorNode) { try { processorNode.disconnect(); } catch { } processorNode = null; }
+  if (analyser) { try { analyser.disconnect(); } catch { } analyser = null; }
   if (mediaStream) {
     mediaStream.getTracks().forEach((t) => t.stop());
     mediaStream = null;

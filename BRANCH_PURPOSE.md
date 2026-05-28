@@ -6,7 +6,7 @@ This branch is intentionally a different product from `develop`.
 - **Constraint:** ₹0/month, no credit card, no GPU, no model weights.
 - **Architecture:** Vercel-hosted Node HTTP proxy (`/api/transcribe`) +
   vanilla JS frontend that POSTs 3-second WAV chunks; Groq Whisper API
-  (`whisper-large-v3-turbo`) for inference. No WebSockets — Vercel
+  (`whisper-large-v3-turbo`) for inference. No WebSockets - Vercel
   Node serverless doesn't support WS upgrades.
 - **Non-goals:** Hinglish-tuned model, TTS, agent loop, multi-tenancy,
   persistence, observability stack.

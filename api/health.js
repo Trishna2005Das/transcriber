@@ -1,4 +1,4 @@
-// api/health.js — Trivial liveness probe.
+// api/health.js - Trivial liveness probe.
 //
 // Two purposes:
 //   1. Anyone (Vercel's own monitoring, an uptime checker) can confirm the
