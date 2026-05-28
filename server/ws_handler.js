@@ -13,6 +13,7 @@ import { encodeWav } from './audio.js';
 import { transcribeWav } from './groq.js';
 import { clientIp, rateLimitOk } from './rate_limit.js';
 import { isHallucination } from './hallucination_filter.js';
+import { romanizeHinglish } from './romanizer.js';
 
 const SAMPLE_RATE = 16000;
 const SEGMENT_SAMPLES = SAMPLE_RATE * 3;     // ~3 s per Groq request
@@ -69,10 +70,16 @@ export function handleWebSocket(ws, req) {
     inflight = inflight.then(async () => {
       try {
         const result = await transcribeWav(wav);
-        const text = (result.text || '').trim();
-        if (!text) return;
+        const raw = (result.text || '').trim();
+        if (!raw) return;
+
+        // Pipeline order matters:
+        //   transcribe -> romanise -> hallucination check -> send.
+        // The hallucination filter expects romanised (ASCII-Latin) text;
+        // raw Devanagari would trip its non-ASCII ratio guard.
+        const text = romanizeHinglish(raw);
         if (isHallucination(text)) {
-          console.warn(JSON.stringify({ event: 'hallucination_filtered', text }));
+          console.warn(JSON.stringify({ event: 'hallucination_filtered', text, raw }));
           return;
         }
         transcript = transcript ? `${transcript} ${text}` : text;
