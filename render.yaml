@@ -1,0 +1,31 @@
+# Render Blueprint for the transcriber WebSocket server.
+#
+# Apply via the Render dashboard:
+#   render.com -> New -> Blueprint -> connect this repo on `demo` branch.
+# Render reads this file, shows the planned service, and you click
+# Create. Before clicking, set GROQ_API_KEY in the service's Environment
+# tab (it is intentionally sync:false so it is not committed).
+#
+# Free tier notes:
+# - Sleeps after 15 min of no traffic; ~30-60s cold start on next hit.
+#   The frontend warms it up on page load and a cron-job.org keepalive
+#   pings /api/health every 14 min (set up out of band).
+# - Singapore is the closest free region to India; Mumbai is paid only.
+
+services:
+  - type: web
+    name: transcriber-api-6122
+    runtime: docker
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false                         # set manually in dashboard
+      - key: ALLOWED_ORIGINS
+        value: https://transcriber.cyrussaas.com
+      - key: NODE_ENV
+        value: production

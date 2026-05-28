@@ -1,29 +1,41 @@
-# Python
-__pycache__/
-*.pyc
+# Node
+node_modules/
+.npm/
+npm-debug.log*
+.pnp.*
+.next/
+.nuxt/
 
-# Virtual environments
-env/
-.venv/
-env_tts/
+# Vercel
+.vercel/
 
-# Whisper / ASR models
-whisper-hinglish-ct2/
-*.bin
-
-# Audio / outputs
-*.wav
-*.mp3
-*.log
-simulation_output.txt
+# Secrets / environment
+.env
+.env.*
+!.env.example
 
 # Editor
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
-# Text outputs
-*.txt
 
-Database
+# Build output served by Vercel (regenerated from frontend/ by `make build`)
+public/
+
+# Python leftovers (in case anyone runs Python locally; demo doesn't need it)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Audio + databases (not used on this branch but kept for safety)
+*.wav
+*.mp3
+*.log
+*.sqlite
 *.db
+
+# Whisper weights - must NEVER ship here (this branch uses Groq's API)
+whisper-hinglish-ct2/
+*.bin

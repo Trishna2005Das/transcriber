@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="theme-color" content="#04060c" />
+  <meta name="description" content="Real-time Hinglish speech-to-text powered by Whisper Large v3. Speak in Hindi, English, or both." />
+  <title>Hinglish Live Transcription - Trishna Das</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap"
+    rel="stylesheet"
+  />
+
+  <link rel="stylesheet" href="/tokens.css" />
+  <link rel="stylesheet" href="/style.css" />
+
+  <script>
+    // The backend lives on Render (Vercel's serverless model cannot hold
+    // long-lived WebSocket connections). Override for local dev by
+    // setting this to http://localhost:8080 before /app.js loads.
+    window.TRANSCRIBER_API_BASE = 'https://transcriber-api-6122.onrender.com';
+  </script>
+</head>
+
+<body>
+  <!-- Soft animated background blobs - matches the portfolio's vibe -->
+  <div class="bg-blobs" aria-hidden="true">
+    <div class="blob blob-1"></div>
+    <div class="blob blob-2"></div>
+    <div class="blob blob-3"></div>
+  </div>
+  <div class="bg-grid" aria-hidden="true"></div>
+
+  <main class="page">
+    <header class="topnav">
+      <a class="topnav-brand" href="https://trishnadas7897.github.io" aria-label="Trishna Das portfolio">
+        <span class="topnav-mono">TD</span>
+        <span class="topnav-name">Trishna Das</span>
+      </a>
+      <nav class="topnav-links">
+        <a href="https://trishnadas7897.github.io" class="topnav-link">Portfolio</a>
+        <a href="https://github.com/trishnadas7897/transcriber" target="_blank" rel="noopener" class="topnav-link">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div class="hero-eyebrow">
+        <span class="dot" id="backendDot" data-state="checking"></span>
+        <span id="backendLabel">Connecting</span>
+      </div>
+
+      <h1 class="hero-title">
+        Hinglish, transcribed in
+        <span class="text-gradient-gold">real time</span>.
+      </h1>
+      <p class="hero-subtitle">
+        Speak in Hindi, English, or the messy mix in between. Powered by Whisper Large v3 via Groq, served from a thin Node WebSocket on Render.
+      </p>
+    </section>
+
+    <section class="recorder" aria-label="Recording controls">
+      <button id="recordBtn" class="record-btn" type="button" aria-pressed="false">
+        <span class="record-btn-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"></path>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+            <line x1="12" y1="19" x2="12" y2="22"></line>
+          </svg>
+        </span>
+        <span class="record-btn-label">Start recording</span>
+      </button>
+
+      <div class="recorder-meta">
+        <div class="timer" aria-live="off">
+          <span id="timer" class="timer-value">0:00</span>
+          <span class="timer-cap">/ 1:00</span>
+        </div>
+        <div class="status" id="status" data-state="idle">
+          <span class="status-dot"></span>
+          <span id="statusLabel">Idle</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="transcript-card" aria-label="Live transcript">
+      <canvas id="visualizer" class="visualizer" aria-hidden="true"></canvas>
+      <div class="transcript-inner">
+        <div class="transcript-label">
+          Transcript
+          <span class="transcript-note">Hindi shown in Roman script.</span>
+        </div>
+        <div id="transcript" class="transcript" aria-live="polite"></div>
+        <div id="placeholder" class="placeholder">
+          Press <kbd>Start recording</kbd> and start speaking - words appear here as Groq streams them.
+        </div>
+      </div>
+    </section>
+
+    <footer class="footnote">
+      <ul class="limits">
+        <li><span class="limit-num">60s</span> per session</li>
+        <li><span class="limit-num">5</span> sessions / IP / hour</li>
+        <li><span class="limit-num">~2 000</span> daily transcriptions shared</li>
+      </ul>
+      <p>
+        Static frontend on Vercel, WebSocket server on Render, inference on Groq. Source &amp; production architecture on
+        <a href="https://github.com/trishnadas7897/transcriber" target="_blank" rel="noopener">GitHub</a>.
+      </p>
+    </footer>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
