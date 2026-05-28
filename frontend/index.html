@@ -2,39 +2,83 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="theme-color" content="#0b0e14" />
   <meta name="description" content="Live Hinglish (Hindi + English) transcription demo, powered by Whisper Large v3 Turbo via Groq." />
-  <title>Hinglish Live Transcription — Demo</title>
+  <title>Hinglish Live Transcription</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
+  <!-- Soft animated background blobs -->
+  <div class="bg-blobs" aria-hidden="true">
+    <div class="blob blob-1"></div>
+    <div class="blob blob-2"></div>
+    <div class="blob blob-3"></div>
+  </div>
+
   <main>
-    <header>
+    <header class="hero">
+      <span class="eyebrow">live demo</span>
       <h1>Hinglish Live Transcription</h1>
       <p class="subtitle">
-        Speak in Hindi, English, or both. Powered by Whisper Large v3 Turbo via Groq.
+        Speak in <strong>Hindi</strong>, <strong>English</strong>, or both.
+        Powered by Whisper Large v3 Turbo via <a href="https://groq.com" target="_blank" rel="noopener">Groq</a>.
       </p>
     </header>
 
-    <section class="controls">
-      <button id="recordBtn" class="primary" type="button">Start recording</button>
-      <span id="status" class="status">Idle</span>
+    <section class="card" aria-labelledby="recordHeading">
+      <h2 id="recordHeading" class="visually-hidden">Recorder</h2>
+
+      <!-- Live waveform / status visualisation -->
+      <div class="viz" aria-hidden="true">
+        <canvas id="waveform"></canvas>
+        <div class="viz-idle" id="vizIdle">
+          <svg viewBox="0 0 24 24" width="56" height="56" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="3" width="6" height="12" rx="3"></rect>
+            <path d="M5 11a7 7 0 0 0 14 0"></path>
+            <line x1="12" y1="18" x2="12" y2="22"></line>
+            <line x1="8" y1="22" x2="16" y2="22"></line>
+          </svg>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button id="recordBtn" class="record-btn" type="button" aria-label="Start recording">
+          <span class="record-btn__ring"></span>
+          <span class="record-btn__dot"></span>
+          <span class="record-btn__label">Start recording</span>
+        </button>
+
+        <div class="meta">
+          <span id="status" class="status" data-state="idle">
+            <span class="status__dot"></span>
+            <span id="statusText">Idle</span>
+          </span>
+          <span id="timer" class="timer" aria-hidden="true">0:00 / 1:00</span>
+        </div>
+      </div>
     </section>
 
-    <section class="transcript-wrap">
-      <p class="hint">Transcript will appear here as you speak.</p>
-      <div id="transcript" aria-live="polite"></div>
-      <div id="partial" class="partial"></div>
+    <section class="transcript-section" aria-live="polite">
+      <p id="transcriptHint" class="transcript-hint">
+        Press <kbd>Start recording</kbd> and start speaking — your words appear here.
+      </p>
+      <div id="transcript" class="transcript"></div>
+      <div id="partial" class="transcript-partial" aria-hidden="true"></div>
     </section>
 
     <footer>
+      <ul class="limits">
+        <li><span class="limit-num">60s</span> per session</li>
+        <li><span class="limit-num">5</span> sessions / IP / hour</li>
+        <li><span class="limit-num">~2 000</span> daily transcriptions shared</li>
+      </ul>
       <p>
-        Demo limits: 60 seconds per session, 5 sessions / IP / hour, ~2 000 daily transcriptions shared across all visitors.
-        Source &amp; production architecture:
-        <a href="https://github.com/trishnadas7897/transcriber" target="_blank" rel="noopener">GitHub</a>.
+        <a href="https://github.com/trishnadas7897/transcriber" target="_blank" rel="noopener">Source &amp; production architecture on GitHub</a>
       </p>
     </footer>
   </main>
+
   <script src="/app.js" type="module"></script>
 </body>
 </html>
