@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Live Hinglish (Hindi + English) transcription demo, powered by Whisper Large v3 Turbo via Groq." />
+  <title>Hinglish Live Transcription — Demo</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Hinglish Live Transcription</h1>
+      <p class="subtitle">
+        Speak in Hindi, English, or both. Powered by Whisper Large v3 Turbo via Groq.
+      </p>
+    </header>
+
+    <section class="controls">
+      <button id="recordBtn" class="primary" type="button">Start recording</button>
+      <span id="status" class="status">Idle</span>
+    </section>
+
+    <section class="transcript-wrap">
+      <p class="hint">Transcript will appear here as you speak.</p>
+      <div id="transcript" aria-live="polite"></div>
+      <div id="partial" class="partial"></div>
+    </section>
+
+    <footer>
+      <p>
+        Demo limits: 60 seconds per session, 5 sessions / IP / hour, ~2 000 daily transcriptions shared across all visitors.
+        Source &amp; production architecture:
+        <a href="https://github.com/trishnadas7897/transcriber" target="_blank" rel="noopener">GitHub</a>.
+      </p>
+    </footer>
+  </main>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
