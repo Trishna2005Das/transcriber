@@ -4,10 +4,14 @@ This branch is intentionally a different product from `develop`.
 
 - **Audience:** recruiters clicking a resume link.
 - **Constraint:** ₹0/month, no credit card, no GPU, no model weights.
-- **Architecture:** Vercel-hosted Node HTTP proxy (`/api/transcribe`) +
-  vanilla JS frontend that POSTs 3-second WAV chunks; Groq Whisper API
-  (`whisper-large-v3-turbo`) for inference. No WebSockets - Vercel
-  Node serverless doesn't support WS upgrades.
+- **Architecture:** Vercel static frontend + Render-hosted Node
+  WebSocket server (`server/`) that streams 3-second WAV segments to
+  Groq Whisper (`whisper-large-v3-turbo`). Frontend matches the
+  portfolio aesthetic at trishnadas7897.github.io (deep navy +
+  champagne gold) so visiting `/transcriber` feels like one product.
+  We chose Render over Vercel for the backend because Vercel Node
+  serverless cannot hold long-lived WebSocket connections - the
+  upgrade returns 101 then the function process is killed.
 - **Non-goals:** Hinglish-tuned model, TTS, agent loop, multi-tenancy,
   persistence, observability stack.
 - **DO NOT merge `develop` into this branch. DO NOT merge this into
@@ -28,8 +32,8 @@ interesting.
 
 `demo` is what fits on a recruiter's screen at ₹0/month: a single
 clickable URL that listens, transcribes, and shows text. The compute
-runs on Groq's hardware via a thin Node proxy; this repo hosts the
-proxy + the frontend, nothing else.
+runs on Groq's hardware; this repo hosts a thin Node WebSocket server
+(on Render) and the static frontend (on Vercel), nothing else.
 
 Two branches because they answer different questions:
 
