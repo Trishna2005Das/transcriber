@@ -22,7 +22,7 @@ It deliberately matches the visual language of trishna's [portfolio](https://tri
                            |  WebSocket (wss)
                            v
 +----------------------------------------------+
-|  transcriber-api.onrender.com                |
+|  transcriber-api-6122.onrender.com           |
 |  (Render free tier: Node + ws + express)     |
 |  - 60s session cap, per-IP rate limit        |
 |  - sleeps after 15 min idle (warm-up handled |
@@ -104,7 +104,7 @@ make dev
 `[OPS]` steps (not in this repo) per the runbook on the `develop` branch:
 
 1. `console.groq.com` - mint an API key (free, no card).
-2. `render.com` - Blueprint deploy from `demo` branch, set `GROQ_API_KEY` as a Render secret. Verify `https://transcriber-api.onrender.com/api/health` returns `{"status":"ok"}`.
+2. `render.com` - Blueprint deploy from `demo` branch, set `GROQ_API_KEY` as a Render secret. Verify `https://transcriber-api-6122.onrender.com/api/health` returns `{"status":"ok"}`. (Render appends a suffix when the base name is taken; the live service is `transcriber-api-6122`.)
 3. `cron-job.org` - 14-minute keepalive ping on the health endpoint to mask Render free's 15-minute idle sleep.
 4. Vercel - import this repo on `demo` branch, build command `npm run build`, output directory `public`, no env vars required.
 5. Hostinger - CNAME `transcriber` -> `cname.vercel-dns.com`; add `transcriber.cyrussaas.com` in Vercel's Domains tab and wait for the Let's Encrypt cert.

@@ -14,7 +14,7 @@
 
 services:
   - type: web
-    name: transcriber-api
+    name: transcriber-api-6122
     runtime: docker
     dockerfilePath: ./server/Dockerfile
     dockerContext: ./server
