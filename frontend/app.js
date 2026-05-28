@@ -1,73 +1,172 @@
-// app.js - capture mic, encode 3 s WAV chunks, POST to /api/transcribe.
+// app.js - capture mic, stream Float32 PCM to the Render-hosted
+// WebSocket server, render transcripts word-by-word with a live audio
+// visualiser. Backend lives at TRANSCRIBER_API_BASE (set in index.html).
 //
-// No WebSockets: Vercel Node serverless can't hold long-lived upgrade
-// connections. HTTP POST per chunk gives us the same UX (the user sees
-// transcripts appear ~3-4 s after they speak) and works on every
-// hosting platform.
+// Architecture note (the one that bit us): Vercel Node serverless
+// cannot hold long-lived WebSocket connections. The transcription
+// server has therefore moved to Render free tier. Frontend stays on
+// Vercel; cross-origin WS to Render is the live path.
 
 const TARGET_SAMPLE_RATE = 16000;
-const SEGMENT_SECONDS = 3.0;
-const SEGMENT_SAMPLES = TARGET_SAMPLE_RATE * SEGMENT_SECONDS;
-const MAX_SESSION_S = 60;
+const API_BASE = window.TRANSCRIBER_API_BASE || 'https://transcriber-api.onrender.com';
+const WS_URL = API_BASE.replace(/^http/, 'ws') + '/api/ws';
+const HEALTH_URL = API_BASE + '/api/health';
+const SESSION_CAP_MS = 60_000;
 
 // ---------- DOM ----------
-const btn = document.getElementById('recordBtn');
-const btnLabel = btn.querySelector('.record-btn__label');
-const statusEl = document.getElementById('status');
-const statusText = document.getElementById('statusText');
-const timerEl = document.getElementById('timer');
-const vizEl = document.querySelector('.viz');
-const canvas = document.getElementById('waveform');
-const transcriptEl = document.getElementById('transcript');
-const partialEl = document.getElementById('partial');
-const transcriptSection = document.querySelector('.transcript-section');
+const $ = (id) => document.getElementById(id);
+const btn = $('recordBtn');
+const btnLabel = btn.querySelector('.record-btn-label');
+const timerEl = $('timer');
+const timerCapEl = btn.parentElement?.querySelector('.timer-cap');
+const statusEl = $('status');
+const statusLabelEl = $('statusLabel');
+const transcriptEl = $('transcript');
+const transcriptCard = document.querySelector('.transcript-card');
+const placeholder = $('placeholder');
+const backendDot = $('backendDot');
+const backendLabel = $('backendLabel');
+const canvas = $('visualizer');
 
-// ---------- State ----------
-let recording = false;
+// ---------- Constants ----------
+const STATE = Object.freeze({
+  IDLE: 'idle',
+  CONNECTING: 'connecting',
+  RECORDING: 'recording',
+  STOPPING: 'stopping',
+  ERROR: 'error',
+});
+
+// ---------- Mutable state ----------
+let state = STATE.IDLE;
+let ws = null;
 let audioCtx = null;
-let analyser = null;
+let analyserNode = null;
 let mediaStream = null;
 let processorNode = null;
-let pendingChunks = [];
-let pendingSamples = 0;
-let sessionStart = 0;
+let sessionStartedAt = 0;
 let timerInterval = null;
-let inflight = Promise.resolve();
-let inflightCount = 0;
+let visualizerRAF = null;
 let transcript = '';
 
-// ---------- Helpers ----------
+// ============================================================================
+// State machine - one place that maps state -> UI mutations.
+// ============================================================================
 
-function setStatus(text, state = 'idle') {
-  statusText.textContent = text;
-  statusEl.dataset.state = state;
-}
+function setState(next) {
+  state = next;
+  switch (next) {
+    case STATE.IDLE:
+      btn.setAttribute('aria-pressed', 'false');
+      btn.disabled = false;
+      btnLabel.textContent = 'Start recording';
+      setStatus('Idle', 'idle');
+      transcriptCard.classList.remove('live');
+      timerEl.textContent = '0:00';
+      if (timerEl.classList) {
+        timerEl.classList.remove('warning', 'danger');
+      }
+      break;
 
-function setBtnState(state, label) {
-  btn.dataset.state = state;
-  if (label) btnLabel.textContent = label;
-  btn.setAttribute('aria-label', label || btn.getAttribute('aria-label'));
-}
+    case STATE.CONNECTING:
+      btn.disabled = true;
+      btnLabel.textContent = 'Connecting';
+      setStatus('Connecting', 'warning');
+      break;
 
-function fmtTime(seconds) {
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
+    case STATE.RECORDING:
+      btn.disabled = false;
+      btn.setAttribute('aria-pressed', 'true');
+      btnLabel.textContent = 'Stop';
+      setStatus('Live', 'live');
+      transcriptCard.classList.add('live');
+      break;
 
-function updateTimer() {
-  const elapsed = (Date.now() - sessionStart) / 1000;
-  timerEl.textContent = `${fmtTime(elapsed)} / ${fmtTime(MAX_SESSION_S)}`;
-  if (elapsed >= MAX_SESSION_S) {
-    stopRecording('Session limit reached (60s).');
+    case STATE.STOPPING:
+      btn.disabled = true;
+      btnLabel.textContent = 'Wrapping up';
+      setStatus('Stopping', 'warning');
+      break;
+
+    case STATE.ERROR:
+      btn.disabled = false;
+      btn.setAttribute('aria-pressed', 'false');
+      btnLabel.textContent = 'Try again';
+      // statusEl text is already set by the caller of setState(ERROR)
+      statusEl.dataset.state = 'error';
+      transcriptCard.classList.remove('live');
+      break;
   }
 }
 
-/**
- * Linear-interpolation downsampler. Browser AudioContext usually emits
- * 48 000 Hz; Whisper expects 16 000 Hz. Done on the client so we ship
- * 1/3 the bytes per chunk to the server.
- */
+function setStatus(text, dataState) {
+  statusLabelEl.textContent = text;
+  statusEl.dataset.state = dataState;
+}
+
+function setBackendState(s) {
+  backendDot.dataset.state = s;
+  const labels = {
+    checking: 'Connecting',
+    warming: 'Warming up the model',
+    ready: 'Backend ready',
+    live: 'Live',
+    failed: 'Backend offline',
+  };
+  backendLabel.textContent = labels[s] ?? s;
+}
+
+// ============================================================================
+// Backend warm-up - aggressive because Render free sleeps after 15 min idle.
+// Two-stage strategy:
+//   1. Try one health ping with a 3 s ceiling. If it resolves, backend is warm.
+//   2. Otherwise switch to "warming" UI and retry every 1.5 s for up to 60 s.
+// Fires on page load, before the user touches anything.
+// ============================================================================
+
+async function ensureBackendWarm() {
+  setBackendState('checking');
+  const startedAt = performance.now();
+
+  const tryOnce = (timeoutMs) =>
+    new Promise((resolve, reject) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      fetch(HEALTH_URL, { signal: ctrl.signal, cache: 'no-store' })
+        .then((r) => (r.ok ? resolve(true) : reject(new Error(`status ${r.status}`))))
+        .catch(reject)
+        .finally(() => clearTimeout(timer));
+    });
+
+  try {
+    await tryOnce(3000);
+    setBackendState('ready');
+    return true;
+  } catch {
+    // fall through to slow path
+  }
+
+  setBackendState('warming');
+  while (performance.now() - startedAt < 60_000) {
+    try {
+      await tryOnce(5000);
+      setBackendState('ready');
+      return true;
+    } catch {
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  setBackendState('failed');
+  return false;
+}
+
+// ============================================================================
+// Audio plumbing
+// ============================================================================
+
+// Linear-interpolation downsampler. Browser AudioContext usually emits
+// 48 kHz; Whisper expects 16 kHz. Done on the client so we ship 1/3 the
+// bytes per frame and the server stays stateless.
 function downsampleTo16k(input, inputSampleRate) {
   if (inputSampleRate === TARGET_SAMPLE_RATE) return input;
   const ratio = inputSampleRate / TARGET_SAMPLE_RATE;
@@ -83,189 +182,153 @@ function downsampleTo16k(input, inputSampleRate) {
   return out;
 }
 
-/** Build a minimal PCM-16 WAV blob from a Float32Array of mono samples. */
-function encodeWav(float32Samples, sampleRate = TARGET_SAMPLE_RATE) {
-  const int16 = new Int16Array(float32Samples.length);
-  for (let i = 0; i < float32Samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, float32Samples[i]));
-    int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-  }
-  const dataSize = int16.byteLength;
-  const buf = new ArrayBuffer(44 + dataSize);
-  const view = new DataView(buf);
-  const writeStr = (offset, s) => {
-    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
-  };
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + dataSize, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, 'data');
-  view.setUint32(40, dataSize, true);
-  new Uint8Array(buf, 44).set(new Uint8Array(int16.buffer));
-  return new Blob([buf], { type: 'audio/wav' });
-}
+// ============================================================================
+// Visualiser - canvas FFT bars in gold, tied to AnalyserNode.
+// ============================================================================
 
-function appendTranscriptWords(text) {
-  if (!text) return;
-  transcriptSection.classList.add('has-content');
-  // Fade each new word in. Don't animate spaces.
-  const prefix = transcript ? ' ' : '';
-  transcript = transcript ? `${transcript} ${text}` : text;
-  const tokens = (prefix + text).split(/(\s+)/);
-  for (const tok of tokens) {
-    if (!tok) continue;
-    if (/^\s+$/.test(tok)) {
-      transcriptEl.append(document.createTextNode(tok));
-    } else {
-      const span = document.createElement('span');
-      span.className = 'new-word';
-      span.textContent = tok;
-      transcriptEl.appendChild(span);
-    }
-  }
-  // Auto-scroll the transcript area into view smoothly.
-  transcriptEl.scrollIntoView({ behavior: 'smooth', block: 'end' });
-}
-
-function clearTranscript() {
-  transcript = '';
-  transcriptEl.textContent = '';
-  partialEl.textContent = '';
-  transcriptSection.classList.remove('has-content');
-}
-
-// ---------- Waveform visualisation ----------
-
-let vizRaf = null;
-function drawWaveform() {
-  if (!analyser) return;
+function startVisualizer() {
   const ctx2d = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
-  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    ctx2d.scale(dpr, dpr);
-  }
 
-  const bufLen = analyser.fftSize;
-  const data = new Float32Array(bufLen);
-  analyser.getFloatTimeDomainData(data);
+  const resize = () => {
+    canvas.width = canvas.clientWidth * dpr;
+    canvas.height = canvas.clientHeight * dpr;
+  };
+  resize();
+  window.addEventListener('resize', resize);
 
-  ctx2d.clearRect(0, 0, w, h);
+  const bufLen = analyserNode.frequencyBinCount;
+  const data = new Uint8Array(bufLen);
 
-  // Mirrored bar visualizer: 64 bins, centred vertically, peak from data.
-  const bins = 64;
-  const binWidth = w / bins;
-  const barW = Math.max(2, binWidth * 0.55);
-  for (let i = 0; i < bins; i++) {
-    const start = Math.floor((i * bufLen) / bins);
-    const end = Math.floor(((i + 1) * bufLen) / bins);
-    let peak = 0;
-    for (let j = start; j < end; j++) {
-      const v = Math.abs(data[j]);
-      if (v > peak) peak = v;
-    }
-    // Soft floor so bars don't disappear entirely in silence.
-    const amp = Math.max(peak * 1.6, 0.02);
-    const barH = Math.min(amp * h * 0.9, h * 0.9);
-    const x = i * binWidth + (binWidth - barW) / 2;
-    const y = (h - barH) / 2;
+  const draw = () => {
+    visualizerRAF = requestAnimationFrame(draw);
+    if (!analyserNode) return;
+    analyserNode.getByteFrequencyData(data);
 
-    // Vertical gradient from accent to a cooler tone.
-    const grad = ctx2d.createLinearGradient(0, y, 0, y + barH);
-    grad.addColorStop(0, '#ffb979');
-    grad.addColorStop(1, '#ff7a85');
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx2d.clearRect(0, 0, w, h);
+
+    const barCount = 72;
+    const step = Math.floor(bufLen / barCount);
+    const barWidth = w / barCount;
+    const centerY = h / 2;
+
+    // Gold -> warm copper gradient, centred mirror bars.
+    const grad = ctx2d.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, 'rgba(212, 178, 117, 0.95)');
+    grad.addColorStop(0.5, 'rgba(201, 169, 110, 0.95)');
+    grad.addColorStop(1, 'rgba(168, 140, 82, 0.95)');
     ctx2d.fillStyle = grad;
-    ctx2d.beginPath();
-    // Rounded-rect bars.
-    const r = Math.min(barW / 2, barH / 2);
-    ctx2d.roundRect(x, y, barW, barH, r);
-    ctx2d.fill();
+
+    for (let i = 0; i < barCount; i++) {
+      const v = data[i * step] / 255;
+      const barHeight = Math.max(2 * dpr, v * h * 0.72);
+      const x = i * barWidth + 1;
+      const bw = Math.max(2, barWidth - 2);
+      const y = centerY - barHeight / 2;
+      // Rounded-rect bars where supported.
+      if (ctx2d.roundRect) {
+        const r = Math.min(bw / 2, barHeight / 2);
+        ctx2d.beginPath();
+        ctx2d.roundRect(x, y, bw, barHeight, r);
+        ctx2d.fill();
+      } else {
+        ctx2d.fillRect(x, y, bw, barHeight);
+      }
+    }
+  };
+  draw();
+}
+
+function stopVisualizer() {
+  if (visualizerRAF) {
+    cancelAnimationFrame(visualizerRAF);
+    visualizerRAF = null;
   }
-
-  vizRaf = requestAnimationFrame(drawWaveform);
-}
-
-function startViz() {
-  vizEl.classList.add('is-active');
-  drawWaveform();
-}
-function stopViz() {
-  vizEl.classList.remove('is-active');
-  if (vizRaf) cancelAnimationFrame(vizRaf);
-  vizRaf = null;
   const ctx2d = canvas.getContext('2d');
   ctx2d?.clearRect(0, 0, canvas.width, canvas.height);
 }
 
-// ---------- POST to /api/transcribe ----------
+// ============================================================================
+// Transcript rendering - word-by-word, animated.
+// ============================================================================
 
-async function postChunk(blob) {
-  inflightCount++;
-  updateBusyState();
-  // Chain on inflight so responses stay in-order on a fast network too.
-  inflight = inflight.then(async () => {
-    try {
-      const res = await fetch('/api/transcribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'audio/wav' },
-        body: blob,
-      });
-      if (!res.ok) {
-        let detail;
-        try { detail = (await res.json()).error; } catch { detail = res.statusText; }
-        if (res.status === 429) {
-          setStatus(detail || 'Rate limit hit. Try again later.', 'error');
-        } else if (res.status === 401 || res.status === 500) {
-          setStatus('Server misconfigured (GROQ_API_KEY).', 'error');
-        } else if (res.status === 413) {
-          setStatus('Audio chunk too large.', 'error');
-        } else {
-          setStatus(detail || 'Transcription failed.', 'error');
-        }
-        // Hard fail - stop recording so the user knows.
-        if (res.status === 429 || res.status === 500) stopRecording();
-        return;
-      }
-      const { text } = await res.json();
-      if (text) appendTranscriptWords(text);
-    } catch (e) {
-      console.warn('transcribe_post_failed', e);
-      setStatus('Network error.', 'error');
-    } finally {
-      inflightCount--;
-      updateBusyState();
-    }
+let lastTranscriptLen = 0;
+
+function renderTranscript(fullText) {
+  // Append only the new tail. Re-rendering the full transcript every
+  // 3 seconds would re-trigger every word's animation - glitchy.
+  if (!fullText) return;
+  const newTail = fullText.slice(lastTranscriptLen).trim();
+  if (!newTail) return;
+  lastTranscriptLen = fullText.length;
+
+  transcriptCard.classList.add('has-content');
+  if (placeholder) placeholder.style.opacity = '0';
+
+  // Stagger by 28 ms per word so a 6-word chunk reads as a smooth wave.
+  const words = newTail.split(/\s+/).filter(Boolean);
+  words.forEach((w, i) => {
+    const span = document.createElement('span');
+    span.className = 'word';
+    span.textContent = w;
+    span.style.animationDelay = `${i * 28}ms`;
+    transcriptEl.appendChild(span);
   });
-  return inflight;
 }
 
-function updateBusyState() {
-  if (!recording) return;
-  if (inflightCount > 0) {
-    partialEl.textContent = 'transcribing';
-  } else {
-    partialEl.textContent = '';
+function resetTranscript() {
+  transcript = '';
+  lastTranscriptLen = 0;
+  transcriptEl.textContent = '';
+  if (placeholder) placeholder.style.opacity = '';
+  transcriptCard.classList.remove('has-content');
+}
+
+// ============================================================================
+// Timer with colour shift.
+// ============================================================================
+
+function startTimer() {
+  sessionStartedAt = performance.now();
+  timerInterval = setInterval(() => {
+    const elapsed = (performance.now() - sessionStartedAt) / 1000;
+    const cap = SESSION_CAP_MS / 1000;
+    const m = Math.floor(elapsed / 60);
+    const s = Math.floor(elapsed % 60);
+    timerEl.textContent = `${m}:${s.toString().padStart(2, '0')}`;
+    timerEl.classList.remove('warning', 'danger');
+    if (elapsed >= 55) timerEl.classList.add('danger');
+    else if (elapsed >= 45) timerEl.classList.add('warning');
+    if (elapsed >= cap) stopRecording();
+  }, 200);
+}
+
+function stopTimer() {
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
   }
 }
 
-// ---------- Start / stop ----------
+// ============================================================================
+// Recording lifecycle
+// ============================================================================
 
 async function startRecording() {
-  if (recording) return;
-  clearTranscript();
-  setStatus('Connecting…', 'busy');
-  setBtnState('busy', 'Starting…');
+  if (state !== STATE.IDLE && state !== STATE.ERROR) return;
+  setState(STATE.CONNECTING);
+  resetTranscript();
+
+  // Confirm the backend is awake before asking for mic permission - a
+  // 30-second cold start with the mic indicator already lit feels weird.
+  const warm = await ensureBackendWarm();
+  if (!warm) {
+    setStatus('Backend unavailable. Try again in a moment.', 'error');
+    setState(STATE.ERROR);
+    return;
+  }
 
   try {
     mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -276,115 +339,135 @@ async function startRecording() {
         autoGainControl: true,
       },
     });
-  } catch (_e) {
+  } catch {
     setStatus('Microphone permission denied.', 'error');
-    setBtnState('idle', 'Start recording');
+    setState(STATE.ERROR);
     return;
   }
 
   audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  // Safari needs an explicit resume after creation, even inside a user gesture.
   if (audioCtx.state === 'suspended') {
     try { await audioCtx.resume(); } catch { /* best effort */ }
   }
 
   const source = audioCtx.createMediaStreamSource(mediaStream);
 
-  analyser = audioCtx.createAnalyser();
-  analyser.fftSize = 1024;
-  analyser.smoothingTimeConstant = 0.6;
-  source.connect(analyser);
+  analyserNode = audioCtx.createAnalyser();
+  analyserNode.fftSize = 256;
+  analyserNode.smoothingTimeConstant = 0.75;
+  source.connect(analyserNode);
 
-  // ScriptProcessorNode is deprecated but universally supported; AudioWorklet
-  // would be the production-correct path (off-main-thread, lower jitter).
-  // For a 3-second-chunk demo, the simpler API saves a worklet module load.
   processorNode = audioCtx.createScriptProcessor(4096, 1, 1);
   source.connect(processorNode);
-  // Connect to a muted gain so the processor actually runs without playing back.
-  const muted = audioCtx.createGain();
-  muted.gain.value = 0;
-  processorNode.connect(muted);
-  muted.connect(audioCtx.destination);
+  // ScriptProcessor needs to be connected to *something* for its callback
+  // to fire. Route to a muted GainNode so we don't echo audio back.
+  const sink = audioCtx.createGain();
+  sink.gain.value = 0;
+  processorNode.connect(sink);
+  sink.connect(audioCtx.destination);
 
-  pendingChunks = [];
-  pendingSamples = 0;
-  inflight = Promise.resolve();
-  inflightCount = 0;
+  ws = new WebSocket(WS_URL);
+  ws.binaryType = 'arraybuffer';
+
+  ws.addEventListener('open', () => {
+    setState(STATE.RECORDING);
+    setBackendState('live');
+    startTimer();
+    startVisualizer();
+  });
+
+  ws.addEventListener('message', (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+
+    if (msg.type === 'partial' || msg.type === 'final') {
+      const full = msg.transcript ?? msg.text ?? '';
+      transcript = full;
+      renderTranscript(full);
+    } else if (msg.type === 'error') {
+      setStatus(msg.message || 'Server error', 'error');
+      setState(STATE.ERROR);
+      cleanup();
+    }
+  });
+
+  ws.addEventListener('close', () => {
+    if (state === STATE.RECORDING || state === STATE.STOPPING) {
+      cleanup();
+      if (state !== STATE.ERROR) setState(STATE.IDLE);
+      setBackendState('ready');
+    }
+  });
+
+  ws.addEventListener('error', () => {
+    setStatus('Connection error.', 'error');
+    setState(STATE.ERROR);
+    cleanup();
+  });
 
   processorNode.onaudioprocess = (event) => {
-    if (!recording) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const input = event.inputBuffer.getChannelData(0);
-    const ds = downsampleTo16k(input, audioCtx.sampleRate);
-    // Copy because the underlying ArrayBuffer is reused by AudioContext.
-    pendingChunks.push(new Float32Array(ds));
-    pendingSamples += ds.length;
-    if (pendingSamples >= SEGMENT_SAMPLES) flushPending(false);
+    const downsampled = downsampleTo16k(input, audioCtx.sampleRate);
+    try { ws.send(downsampled.buffer); } catch { /* socket may be closing */ }
   };
-
-  recording = true;
-  sessionStart = Date.now();
-  setStatus('Listening - speak now', 'live');
-  setBtnState('recording', 'Stop');
-  startViz();
-  timerInterval = setInterval(updateTimer, 250);
-  updateTimer();
 }
 
-function flushPending(isFinal) {
-  if (pendingSamples === 0) return;
-  const merged = new Float32Array(pendingSamples);
-  let off = 0;
-  for (const c of pendingChunks) {
-    merged.set(c, off);
-    off += c.length;
+function stopRecording() {
+  if (state !== STATE.RECORDING) return;
+  setState(STATE.STOPPING);
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try { ws.send(JSON.stringify({ type: 'end' })); } catch {}
+    setTimeout(() => {
+      try { ws.close(); } catch {}
+    }, 800);
+  } else {
+    cleanup();
+    setState(STATE.IDLE);
   }
-  pendingChunks = [];
-  pendingSamples = 0;
-  // Skip a too-short tail (<300 ms) on session end - Whisper hallucinates badly on it.
-  if (isFinal && merged.length < TARGET_SAMPLE_RATE * 0.3) return;
-  postChunk(encodeWav(merged));
 }
 
-function stopRecording(reason) {
-  if (!recording) return;
-  recording = false;
-
-  if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
-
-  // Flush whatever's pending so we don't drop the user's last words.
-  try { flushPending(true); } catch { /* ignore */ }
-
-  // Wait for inflight POSTs to finish before declaring done.
-  const finalize = () => {
-    if (reason) setStatus(reason, 'error');
-    else if (statusEl.dataset.state !== 'error') setStatus('Idle');
-    setBtnState('idle', 'Start recording');
-    stopViz();
-    partialEl.textContent = '';
-  };
-  inflight.finally(finalize);
-
-  if (processorNode) { try { processorNode.disconnect(); } catch { } processorNode = null; }
-  if (analyser) { try { analyser.disconnect(); } catch { } analyser = null; }
+function cleanup() {
+  stopTimer();
+  stopVisualizer();
+  if (processorNode) {
+    try { processorNode.disconnect(); } catch {}
+    processorNode = null;
+  }
+  if (analyserNode) {
+    try { analyserNode.disconnect(); } catch {}
+    analyserNode = null;
+  }
   if (mediaStream) {
     mediaStream.getTracks().forEach((t) => t.stop());
     mediaStream = null;
   }
   if (audioCtx) {
-    audioCtx.close().catch(() => { /* already closed */ });
+    audioCtx.close().catch(() => {});
     audioCtx = null;
   }
+  ws = null;
 }
 
-// ---------- Events ----------
+// ============================================================================
+// Wire-up
+// ============================================================================
 
 btn.addEventListener('click', () => {
-  if (recording) stopRecording();
-  else startRecording();
+  if (state === STATE.RECORDING) stopRecording();
+  else if (state === STATE.IDLE || state === STATE.ERROR) startRecording();
 });
 
 window.addEventListener('beforeunload', () => {
-  if (recording) stopRecording();
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try { ws.send(JSON.stringify({ type: 'end' })); } catch {}
+    try { ws.close(); } catch {}
+  }
+  cleanup();
 });
 
-// Warm up the Lambda before the user clicks (cuts the cold start hit).
-fetch('/api/health').catch(() => { /* warm-up failing isn't fatal */ });
+// Kick off as early as possible so the Render lambda is awake by the
+// time the user reaches for the mic button.
+ensureBackendWarm();
+setState(STATE.IDLE);
