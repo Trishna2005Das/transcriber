@@ -29,6 +29,29 @@ const PER_IP_LIMIT = 5;
 const PER_IP_WINDOW_MS = 3_600_000;             // 1 hour
 const ipBucket = new Map();                     // ip → number[] of session-open timestamps (ms)
 
+// Whisper hallucinates familiar YouTube-style strings on silence — these
+// are the worst offenders across English, the only ones common enough to
+// hard-block. Don't extend without evidence; a too-aggressive blocklist
+// will eat real utterances ("thanks" is a real word).
+const HALLUCINATION_PATTERNS = [
+  /^thanks?\s+for\s+watching[.!]?$/i,
+  /^thank\s+you\s+for\s+watching[.!]?$/i,
+  /^thanks?\s+for\s+watching\b.*\bsubscribe/i,
+  /^please\s+subscribe[.!]?$/i,
+  /^(don'?t\s+forget\s+to\s+)?(like|subscribe)(\s+and\s+(like|subscribe))?[.!]?$/i,
+  /^see\s+you\s+(in\s+the\s+)?next\s+video[.!]?$/i,
+  /^bye[.!]?$/i,
+  /^♪+$/,
+  /^\[?music\]?$/i,
+  /^you$/i,                                     // common silence artefact
+];
+
+function isHallucination(text) {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return true;
+  return HALLUCINATION_PATTERNS.some((re) => re.test(trimmed));
+}
+
 function clientIp(req) {
   // Vercel sets x-forwarded-for; first hop is the original client.
   const xff = req.headers['x-forwarded-for'];
@@ -170,6 +193,11 @@ export default function handler(req, res) {
           const result = await transcribeWav(wav);
           const text = (result.text || '').trim();
           if (!text) return;
+          if (isHallucination(text)) {
+            // eslint-disable-next-line no-console
+            console.warn('hallucination_filtered', { text });
+            return;
+          }
           transcript = transcript ? `${transcript} ${text}` : text;
           if (ws.readyState === ws.OPEN) {
             ws.send(JSON.stringify({
