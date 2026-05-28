@@ -1,15 +1,15 @@
 {
   "name": "transcriber-demo",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Hinglish live transcription demo - Vercel + Groq Whisper proxy + vanilla JS frontend",
+  "description": "Hinglish live transcription demo - Vercel static frontend + Render WebSocket server + Groq Whisper",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "build": "mkdir -p public && cp -r frontend/. public/",
-    "dev": "vercel dev"
+    "build": "mkdir -p public && rm -rf public/* && cp frontend/index.html frontend/app.js frontend/style.css frontend/tokens.css public/ && if [ -d public/transcriber ]; then :; fi",
+    "dev": "python3 -m http.server 8000 -d public"
   },
   "dependencies": {}
 }
