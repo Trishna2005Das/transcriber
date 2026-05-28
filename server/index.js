@@ -15,6 +15,7 @@ import cors from 'cors';
 import { WebSocketServer } from 'ws';
 
 import { handleWebSocket } from './ws_handler.js';
+import { GROQ_MODEL_NAME } from './groq.js';
 
 const PORT = Number(process.env.PORT) || 8080;
 const ALLOWED_ORIGINS = (
@@ -29,7 +30,7 @@ const app = express();
 app.use(cors({ origin: ALLOWED_ORIGINS, credentials: false }));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', model: 'whisper-large-v3-turbo' });
+  res.json({ status: 'ok', model: GROQ_MODEL_NAME });
 });
 
 app.get('/', (_req, res) => {

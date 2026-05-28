@@ -8,7 +8,7 @@ Real-time speech-to-text for the way Indians actually speak. Hindi, English, or 
 
 ## What you see
 
-A single-page web app that captures your microphone, streams 16 kHz mono PCM to a Node WebSocket server, which forwards 3-second WAV segments to Groq's Whisper Large v3 Turbo and streams text back. Each new word fades in as it arrives. A canvas FFT visualiser shows the live audio behind the transcript.
+A single-page web app that captures your microphone, streams 16 kHz mono PCM to a Node WebSocket server, which forwards 3-second WAV segments to Groq's Whisper Large v3 (with `language=hi` + a Hinglish biasing prompt, then server-side romanisation), and streams the Roman text back. Each new word fades in as it arrives. A canvas FFT visualiser shows the live audio behind the transcript.
 
 It deliberately matches the visual language of trishna's [portfolio](https://trishnadas7897.github.io) - deep navy + champagne gold, the same Inter / JetBrains Mono pairing, the same easing curves - so the click from `/transcriber` to the live demo feels like one product.
 
@@ -31,8 +31,8 @@ It deliberately matches the visual language of trishna's [portfolio](https://tri
                            |  HTTPS
                            v
 +----------------------------------------------+
-|  Groq Cloud - whisper-large-v3-turbo         |
-|  216x real time, 2 000 req/day free          |
+|  Groq Cloud - whisper-large-v3               |
+|  Hindi-forced, Hinglish prompt, romanised    |
 +----------------------------------------------+
 ```
 
@@ -46,7 +46,8 @@ Why this shape and not "everything on Vercel"? Vercel's Node serverless terminat
 | Hosting (frontend) | Vercel free tier |
 | WebSocket server | Node 20, `ws`, `express` for `/api/health` |
 | Hosting (backend) | Render free tier (Singapore) |
-| ASR | Groq Whisper Large v3 Turbo |
+| ASR | Groq Whisper Large v3 (`language=hi` + Hinglish prompt) |
+| Romanisation | `@indic-tools/hindi-transliterate` (Hunterian casual, server-side) |
 | Domain | Hostinger DNS, Vercel CNAME |
 
 ## Limits
@@ -115,4 +116,4 @@ The production architecture for the same idea - multi-tenant Postgres with row-l
 
 ## Credits
 
-[Groq](https://groq.com) - hardware that makes Whisper Large v3 Turbo feel real-time. [OpenAI Whisper](https://github.com/openai/whisper) - the underlying model. Built with Web Audio API + `ws` and a lot of opinions about what a recruiter-facing demo should not be.
+[Groq](https://groq.com) - hardware that makes Whisper Large v3 feel real-time. [OpenAI Whisper](https://github.com/openai/whisper) - the underlying model. [`@indic-tools/hindi-transliterate`](https://www.npmjs.com/package/@indic-tools/hindi-transliterate) for the Devanagari -> Roman pass. Built with Web Audio API + `ws` and a lot of opinions about what a recruiter-facing demo should not be.

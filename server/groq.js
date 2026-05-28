@@ -1,15 +1,36 @@
 // server/groq.js - Groq Whisper client.
 //
-// temperature=0 is deliberate. Whisper hallucinates ("Thanks for
-// watching!", "Please subscribe") more at higher temperatures and a
-// 3-second-per-chunk demo sees plenty of silence between utterances.
+// Two deliberate parameter choices below, both fight Hinglish-specific
+// failure modes the demo hit in production:
 //
-// No `language` param - Hinglish is code-switching by definition;
-// forcing 'hi' makes Whisper transliterate English, forcing 'en' makes
-// it drop Hindi. Auto-detect is the right trade-off here.
+// 1. `language: 'hi'` - force Hindi. Without it Whisper auto-detects per
+//    3-second segment and on accented English / noisy audio guesses
+//    Icelandic / Spanish / French (`Hæ, Marana se vuelve En Amerikó`
+//    nonsense). Whisper's Hindi model was trained on heavily code-
+//    switched Indian audio and handles embedded English words fine -
+//    they come out in Latin, the Hindi words come out in Devanagari,
+//    server/romanizer.js then turns the Devanagari into Latin too.
+//
+// 2. `prompt` - a short Hinglish-context sample. Whisper uses the prompt
+//    as a style/register hint (NOT a vocabulary list - stuffing it with
+//    keywords does not work). One natural sentence is enough to bias the
+//    decoder toward Hinglish over pure Hindi or pure English.
+//
+// And `temperature=0` because Whisper hallucinates on silence ("Thanks
+// for watching!", "Please subscribe") more at higher temperatures.
+//
+// Model is `whisper-large-v3` (not `-turbo`). Turbo is distilled and
+// optimised for English + speed; on Hindi the full v3 is meaningfully
+// more accurate. On Groq the latency hit is small (~+100-200 ms per
+// segment) and worth it; on the free tier it does not change cost.
 
 const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
-const GROQ_MODEL = 'whisper-large-v3-turbo';
+const GROQ_MODEL = 'whisper-large-v3';
+
+const HINGLISH_PROMPT =
+  'Yeh ek Hinglish conversation hai. Hindi aur English dono mix hote hain. ' +
+  'For example: mujhe ek meeting attend karni hai, project ka deadline kya hai, ' +
+  'aaj ka plan kya hai, chalo coffee peene chalte hain.';
 
 export async function transcribeWav(wavBuffer) {
   const apiKey = process.env.GROQ_API_KEY;
@@ -26,6 +47,8 @@ export async function transcribeWav(wavBuffer) {
     'audio.wav',
   );
   fd.append('model', GROQ_MODEL);
+  fd.append('language', 'hi');
+  fd.append('prompt', HINGLISH_PROMPT);
   fd.append('response_format', 'json');
   fd.append('temperature', '0');
 
@@ -42,3 +65,7 @@ export async function transcribeWav(wavBuffer) {
   }
   return res.json();
 }
+
+// Exported for the /api/health endpoint so the deployed service can
+// honestly report which model it is running.
+export const GROQ_MODEL_NAME = GROQ_MODEL;
