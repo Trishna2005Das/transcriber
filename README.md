@@ -21,18 +21,17 @@ PaaS would ever be.
 │  Browser (visitor)                                       │
 │  ─ Vanilla HTML/CSS/JS served as static files            │
 │  ─ Web Audio API: mic → Float32 PCM @ device rate        │
-│  ─ Downsample to 16 kHz in the browser (linear interp)   │
-│  ─ Stream over WebSocket as binary frames                │
+│  ─ Downsample to 16 kHz + WAV-encode in browser          │
+│  ─ POST one WAV chunk every ~3 s                         │
 └────────────┬─────────────────────────────────────────────┘
-             │  wss://<host>/api/ws
+             │  POST /api/transcribe (audio/wav)
              ▼
 ┌──────────────────────────────────────────────────────────┐
-│  Vercel Node serverless function (api/ws.js)             │
-│  ─ Accumulates 3-second segments                         │
-│  ─ Wraps PCM in WAV (handwritten 44-byte header)         │
+│  Vercel Node serverless function (api/transcribe.js)     │
+│  ─ Reads raw WAV body (cap 4 MB)                         │
 │  ─ Per-IP rate limit + hallucination filter              │
-│  ─ Forwards each segment to Groq Whisper API             │
-│  ─ Streams transcripts back over WebSocket               │
+│  ─ Forwards to Groq Whisper API                          │
+│  ─ Returns {"text": "..."} JSON                          │
 └────────────┬─────────────────────────────────────────────┘
              │  HTTPS POST
              ▼
@@ -43,23 +42,30 @@ PaaS would ever be.
 └──────────────────────────────────────────────────────────┘
 ```
 
-No model weights ship with this repo. The proxy is a thin Node
-function with one runtime dep (`ws`) and a sub-2 s cold start.
+No model weights ship with this repo. The function is a thin Node
+endpoint with zero runtime dependencies (Node 20's built-in `fetch`
+and `FormData` cover everything) and a sub-2 s cold start.
+
+> **Why HTTP and not WebSocket?** Vercel Node serverless terminates
+> WebSocket upgrade requests at the edge — they never reach the
+> function. WS over Vercel needs the Edge runtime (different API) or
+> Fluid Compute (beta). HTTP POST per 3-second chunk is simpler, runs
+> on any host, and the UX is indistinguishable for a per-chunk demo.
 
 ## Layout
 
 ```
 transcriber/                       # repo root, demo branch
 ├── api/
-│   ├── ws.js                       # Node WebSocket → Groq Whisper proxy
+│   ├── transcribe.js               # POST → Groq Whisper proxy
 │   └── health.js                   # liveness + warm-up endpoint
 ├── frontend/
 │   ├── index.html
-│   ├── app.js                      # mic capture, downsample, WS streaming
-│   └── style.css
+│   ├── app.js                      # mic capture, downsample, WAV encode, POST
+│   └── style.css                   # gradient bg, glass card, waveform viz
 ├── public/                         # built frontend (gitignored, made by `make build`)
-├── package.json                    # ws@8.18.0
-├── vercel.json                     # buildCommand + maxDuration: 60
+├── package.json                    # zero runtime deps
+├── vercel.json                     # buildCommand + maxDuration: 15
 ├── Makefile                        # build / dev / clean
 ├── BRANCH_PURPOSE.md               # why this branch exists; do-not-merge notice
 ├── .env.example
