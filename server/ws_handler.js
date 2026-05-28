@@ -24,6 +24,19 @@ const SAMPLE_RATE = 16000;
 const SEGMENT_SAMPLES = SAMPLE_RATE * 5;
 const MAX_SESSION_MS = 60_000;                // 60 s hard cap per session
 
+// Defence in depth: even if the client's silence gate misfires (different
+// mic, no consent to noiseSuppression, etc.) the server skips Groq
+// entirely on a too-quiet segment. Threshold lower than the client's
+// because we are averaging over 5 s rather than ~85 ms - longer windows
+// dilute the RMS.
+const SEGMENT_RMS_FLOOR = 0.003;
+
+function segmentRms(samples) {
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
+  return Math.sqrt(sumSq / samples.length);
+}
+
 export function handleWebSocket(ws, req) {
   const ip = clientIp(req);
 
@@ -69,6 +82,15 @@ export function handleWebSocket(ws, req) {
 
     // Skip tiny tails (<300 ms) on session end - they hallucinate.
     if (isFinal && merged.length < SAMPLE_RATE * 0.3) return;
+
+    // Defence in depth - skip Groq if the whole segment is silence.
+    const rms = segmentRms(merged);
+    if (rms < SEGMENT_RMS_FLOOR) {
+      console.log(
+        JSON.stringify({ event: 'segment_silence_skipped', rms: Number(rms.toFixed(5)) }),
+      );
+      return;
+    }
 
     const wav = encodeWav(merged, SAMPLE_RATE);
 

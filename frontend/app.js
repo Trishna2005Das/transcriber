@@ -164,6 +164,20 @@ async function ensureBackendWarm() {
 // Audio plumbing
 // ============================================================================
 
+// Below this RMS we treat the chunk as room-tone silence and do NOT send
+// it to the server. Without this gate, Whisper hallucinates familiar
+// end-credit strings ("Please subscribe to my channel.") and repetitive
+// nonsense ("hii hii hii hii") on silent segments. 0.005 is well below
+// typical quiet-speech RMS (0.02-0.05) but well above mic room tone
+// (0.0005-0.002) so quiet speech still gets through.
+const SILENCE_RMS = 0.005;
+
+function chunkRms(samples) {
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
+  return Math.sqrt(sumSq / samples.length);
+}
+
 // Linear-interpolation downsampler. Browser AudioContext usually emits
 // 48 kHz; Whisper expects 16 kHz. Done on the client so we ship 1/3 the
 // bytes per frame and the server stays stateless.
@@ -410,6 +424,9 @@ async function startRecording() {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const input = event.inputBuffer.getChannelData(0);
     const downsampled = downsampleTo16k(input, audioCtx.sampleRate);
+    // Silence gate - room-tone chunks never reach Whisper so it cannot
+    // hallucinate "Please subscribe" / "hii hii hii" from them.
+    if (chunkRms(downsampled) < SILENCE_RMS) return;
     try { ws.send(downsampled.buffer); } catch { /* socket may be closing */ }
   };
 }
