@@ -14,6 +14,15 @@ import { transliterate } from '@indic-tools/hindi-transliterate';
 
 // Devanagari Unicode block (plus the danda punctuation that sits there).
 const DEVANAGARI_RANGE = /[ऀ-ॿ]/;
+const DEVANAGARI_GLOBAL = /[ऀ-ॿ]/g;
+
+// The combining nukta (U+093C) modifies the previous consonant (e.g. ढ + ़
+// = ढ़ retroflex). The library does not transliterate it and leaks it
+// through as a literal character in the middle of the romanised word
+// ("paḍha़aaii"). Casual Hinglish romanisation conventionally drops the
+// retroflex distinction (पढ़ाई is written "padhai", गाड़ी "gaadi") so
+// stripping the nukta before transliteration produces the expected output.
+const NUKTA = /़/g;
 
 /**
  * Romanise a mixed Hinglish string.
@@ -40,12 +49,18 @@ export function romanizeHinglish(text) {
     .map((token) => {
       if (!DEVANAGARI_RANGE.test(token)) return token;
       try {
-        return transliterate(token, false); // sanskritMode=false -> casual Hunterian
+        // Pre-strip nukta so the lib does not leak it into the middle of
+        // the romanised word. Post-strip any residual Devanagari as a
+        // belt-and-braces guard against other combining marks the lib
+        // does not handle.
+        const cleaned = token.replace(NUKTA, '');
+        const romanised = transliterate(cleaned, false); // sanskritMode=false -> casual Hunterian
+        return romanised.replace(DEVANAGARI_GLOBAL, '');
       } catch {
-        // Never drop a token because the romaniser errored - the raw
-        // Devanagari is still readable to a Hindi speaker, and the
-        // hallucination filter will catch fully-garbage segments later.
-        return token;
+        // Never drop a token because the romaniser errored - return
+        // it with any Devanagari stripped so we at least do not show
+        // raw script the user cannot read.
+        return token.replace(DEVANAGARI_GLOBAL, '');
       }
     })
     .join('');

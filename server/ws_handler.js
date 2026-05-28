@@ -16,7 +16,12 @@ import { isHallucination } from './hallucination_filter.js';
 import { romanizeHinglish } from './romanizer.js';
 
 const SAMPLE_RATE = 16000;
-const SEGMENT_SAMPLES = SAMPLE_RATE * 3;     // ~3 s per Groq request
+// 5-second segments instead of 3 - more context lets Whisper disambiguate
+// Hindi/English code-switches and trims its hallucination rate. Runbook
+// D.2 names this "the single biggest lever". Costs ~2 s extra perceived
+// latency on the first transcript chunk, which is acceptable for a demo
+// where users speak in sentences, not single words.
+const SEGMENT_SAMPLES = SAMPLE_RATE * 5;
 const MAX_SESSION_MS = 60_000;                // 60 s hard cap per session
 
 export function handleWebSocket(ws, req) {

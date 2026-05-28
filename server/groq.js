@@ -27,10 +27,20 @@
 const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 const GROQ_MODEL = 'whisper-large-v3';
 
-const HINGLISH_PROMPT =
-  'Yeh ek Hinglish conversation hai. Hindi aur English dono mix hote hain. ' +
-  'For example: mujhe ek meeting attend karni hai, project ka deadline kya hai, ' +
-  'aaj ka plan kya hai, chalo coffee peene chalte hain.';
+// Whisper uses the prompt as a *style and register sample* (NOT a
+// vocabulary list - stuffing it with keywords does not help). We give
+// it a few sentences that span the registers a recruiter is likely to
+// speak in: casual chat, work, and a self-introduction. Whisper biases
+// the decoder toward this register which cuts the "wrong-language"
+// drift on noisy chunks. Kept under the 224-token limit.
+const HINGLISH_PROMPT = [
+  'Yeh ek Hinglish conversation hai - Hindi aur English dono mix hote hain.',
+  'Hello, my name is Trishna and main ek software engineer hoon.',
+  'Aaj ka plan kya hai? Mujhe ek meeting attend karni hai aur phir lunch ke baad coffee.',
+  'Project ka deadline kal hai, par main thoda busy hoon abhi.',
+  'Kya tum mere saath ghoomne chaloge? Mujhe padhai karne mein bhi maza aata hai.',
+  'Kaise ho? Sab theek hai? Chalo baat karte hain.',
+].join(' ');
 
 export async function transcribeWav(wavBuffer) {
   const apiKey = process.env.GROQ_API_KEY;
