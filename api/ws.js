@@ -21,6 +21,33 @@ const SAMPLE_RATE = 16000;
 const SEGMENT_SAMPLES = SAMPLE_RATE * 3;       // ~3 s per Groq request
 const MAX_SESSION_MS = 60_000;                  // 60 s hard cap per connection
 
+// Per-IP rate limit. In-memory and therefore PER-WARM-LAMBDA — Vercel may
+// spin up multiple concurrent containers, so a determined attacker can get
+// PER_IP_LIMIT × <containers> sessions/hour. Good enough for a demo; upgrade
+// to Upstash Redis if it ever matters (the runbook flags this in §E.1).
+const PER_IP_LIMIT = 5;
+const PER_IP_WINDOW_MS = 3_600_000;             // 1 hour
+const ipBucket = new Map();                     // ip → number[] of session-open timestamps (ms)
+
+function clientIp(req) {
+  // Vercel sets x-forwarded-for; first hop is the original client.
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.length > 0) return xff.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function rateLimitOk(ip) {
+  const now = Date.now();
+  const hits = (ipBucket.get(ip) || []).filter((t) => now - t < PER_IP_WINDOW_MS);
+  if (hits.length >= PER_IP_LIMIT) {
+    ipBucket.set(ip, hits);  // preserve trimmed history
+    return false;
+  }
+  hits.push(now);
+  ipBucket.set(ip, hits);
+  return true;
+}
+
 // Reuse one WebSocketServer across warm Lambda invocations.
 const wss = new WebSocketServer({ noServer: true });
 
@@ -101,6 +128,13 @@ async function transcribeWav(wavBuffer) {
 export default function handler(req, res) {
   if (req.headers.upgrade !== 'websocket') {
     res.status(426).send('Upgrade required');
+    return;
+  }
+
+  const ip = clientIp(req);
+  if (!rateLimitOk(ip)) {
+    // 429 over the upgrade response: client sees a failed connect.
+    res.status(429).send('Demo rate limit: 5 sessions per IP per hour. Try again later.');
     return;
   }
 
